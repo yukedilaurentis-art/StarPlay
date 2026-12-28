@@ -1,0 +1,1311 @@
+# PROMPT E DOCUMENTAÇÃO TÉCNICA COMPLETA: OBLIVION -> STARPLAY
+
+Atualize o aplicativo StarPlay existente transferindo as melhorias visuais e funcionais implementadas no Oblivion, preservando a identidade, estrutura, conteúdos e recursos próprios do StarPlay.
+
+REGRAS OBRIGATÓRIAS:
+- Não reconstrua o StarPlay do zero e não remova funcionalidades existentes.
+- Adapte nomes de contextos/stores/rotas à arquitetura real do StarPlay (sem duplicar estados ou serviços).
+- Não mencione "Liquid Glass" em nenhum texto visível ao usuário.
+- Não use imagens/capturas do Oblivion como fundo ou substituto de efeitos em código.
+- Mantenha exatamente 3 opções de tema: AMOLED, AMOLED Pro e Branco (sem criar um quarto tema).
+- No Liquid Glass, aplique apenas em botões, abas, navegação, controles e elementos flutuantes — nunca em capas, imagens ou cards de conteúdo.
+
+---
+
+## 1. DEPENDÊNCIAS (`package.json`)
+
+```json
+{
+  "dependencies": {
+    "@capacitor/cli": "6",
+    "@capacitor/core": "6",
+    "@capacitor/ios": "6",
+    "@types/express": "^5.0.6",
+    "esbuild": "^0.28.1",
+    "express": "^5.2.1",
+    "firebase": "^13.5.1",
+    "lucide-react": "^0.344.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-youtube": "^10.1.0",
+    "tsx": "^4.23.1",
+    "yt-search": "^2.13.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.24",
+    "@types/react": "^18.2.61",
+    "@types/react-dom": "^18.2.19",
+    "@vitejs/plugin-react": "^4.2.1",
+    "autoprefixer": "^10.4.18",
+    "postcss": "^8.4.35",
+    "tailwindcss": "^3.4.1",
+    "typescript": "^5.3.3",
+    "vite": "^5.1.4"
+  }
+}
+```
+
+Instalação mínima no StarPlay (caso já não possua):
+```bash
+npm install lucide-react react-youtube
+```
+
+---
+
+## 2. ESTRUTURA REAL DOS ARQUIVOS NO OBLIVION
+
+- `index.html`: viewport mobile/safe-area (`viewport-fit=cover`), `preconnect` para `i.ytimg.com` e `img.youtube.com`, script síncrono pré-pintura de tema/accent/`meta[name="theme-color"]`.
+- `src/index.css`: sistema completo de 3 temas (`AMOLED`, `AMOLED Pro`, `Branco`), paletas de cor (`--accent` / `--accent-rgb`), iluminação volumétrica difusa nativa + grão sutil do AMOLED Pro, Liquid Glass hairline (`0.5px` Retina / `1px` fallback), header/footer com blur em máscara e estilos do sheet do player.
+- `src/types/player.ts`: tipos `ThemeMode`, `AppTheme`, `PlaybackRate`, `Track`, `Playlist`, `ThemeSettings`, etc.
+- `src/context/AudioContext.tsx`: `normalizeAccentId`, `normalizeThemeMode`, sincronização de `data-theme`, `data-accent`, `body` classes, `meta[name="theme-color"]` e persistência em `localStorage` + Firestore (`src/services/firebase.ts`).
+- `src/App.tsx`: shell full-bleed, camada base `z-0`, camada `.amoled-ambient-layer` exclusiva do AMOLED Pro, telas em `relative z-[1]`, `HiddenYouTubeEngine` persistente único, `app-bottom-blur`, `MiniPlayer`, `FullPlayerModal` e `BottomNav`.
+- `src/components/settings/SettingsScreen.tsx`: seletor com exatamente 3 opções de tema (`AMOLED`, `AMOLED Pro`, `Branco`) e 6 cores de destaque.
+- `src/components/common/SmartThumbnail.tsx`: cache em memória, cache negativo com TTL de 60s para falhas de rede e permanente (`Infinity`) para placeholders `120×90`, deduplicação `inFlightProbeCache`, tiers `small`/`medium`/`large`, upgrade em background no estágio `large`, `useLayoutEffect` sem flicker e `prefetchThumbnails`.
+- `src/components/player/FullPlayerModal.tsx`: player com drag sincronizado por `translate3d`, ordem exata dos 5 controles, botão único `^`/`v` de sugestões relacionadas horizontais infinitas, menu completo de 3 pontinhos (`...`) com TODAS as 8 opções e submodais.
+- `src/components/player/QueueDrawer.tsx`: fila de reprodução completa (tocar, mover cima/baixo, remover, limpar).
+- `src/components/modals/AddToPlaylistModal.tsx`: adicionar faixa às playlists + criar nova playlist.
+- `src/components/modals/SleepTimerModal.tsx`: temporizador de sono (presets 15/30/45/60/90/120 min, personalizado e desativar).
+- `src/components/modals/ShareModal.tsx`: preview 16:9, link direto do vídeo, copiar com feedback e abrir vídeo original.
+- `src/components/navigation/BottomNav.tsx`: barra inferior flutuante Liquid Glass somente ícones (`grid-cols-4`, indicador deslizante fluido, safe areas).
+
+Integração externa necessária:
+- Recomendações/busca (`searchYouTubeOnline`): no Oblivion consome `POST /api/recommendations`, `POST /api/recommendations-more`, `GET /api/channel-latest` (em `server.ts` usando `yt-search`) ou InnerTube/Atom RSS nativo no Capacitor. No StarPlay, conecte `searchYouTubeOnline(query, limit, opts)` ao serviço de busca já existente do StarPlay (ou porte as rotas do `server.ts`).
+- Picture-in-Picture: o botão dispara `window.dispatchEvent(new CustomEvent('oblivion-request-pip'))` (no StarPlay, renomeie/conecte ao listener de PiP do player único existente).
+- Persistência em nuvem: opcional via Firebase Firestore (`saveUserPrefsRemote`). Se o StarPlay usar outro backend ou apenas `localStorage`, mantenha o mesmo contrato `{ mode, accentColorId, ... }`.
+
+---
+
+## 3. TIPOS (`src/types/player.ts`)
+
+```ts
+export type PlaybackRate = 0.75 | 1 | 1.25 | 1.5 | 2;
+export type ThemeMode = 'amoled_black' | 'amoled' | 'light' | 'dark';
+export type AppTheme = 'amoled-pure' | 'oled' | 'light';
+export type AccentColor = 'roxo' | 'rosa' | 'azul' | 'dourado' | 'verde' | 'vermelho';
+
+export interface ThemeSettings {
+  mode: ThemeMode;
+  accentColorId: string;
+  hapticFeedback: boolean;
+  animationSpeed: 'normal' | 'snappy' | 'reduced';
+  audioQuality: 'high' | 'standard' | 'saver';
+  visualizerEnabled: boolean;
+  defaultMode?: 'audio' | 'video';
+  autoPlayNext?: boolean;
+  strictFilter?: boolean;
+  contentTopic?: string;
+}
+```
+Observação: `'dark'` existe apenas como alias legado para migrar automaticamente preferências salvas antigas para `'amoled_black'` (**AMOLED** preto absoluto). `'amoled'` identifica o **AMOLED Pro** (com blurs coloridos). `'light'` identifica o **Branco**.
+
+---
+
+## 4. `index.html` — VIEWPORT, PRECONNECT E SCRIPT PRÉ-PINTURA (ZERO FLICKER)
+
+```html
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="theme-color" content="#000000" />
+<link rel="preconnect" href="https://i.ytimg.com">
+<link rel="dns-prefetch" href="https://i.ytimg.com">
+<link rel="preconnect" href="https://img.youtube.com">
+<link rel="dns-prefetch" href="https://img.youtube.com">
+
+<script>
+  (function () {
+    var root = document.documentElement;
+    var mode = 'amoled';
+    var accent = 'roxo';
+    var reduced = false;
+    try {
+      var raw = localStorage.getItem('oblivion_settings_v2');
+      if (raw) {
+        var s = JSON.parse(raw);
+        if (s && typeof s === 'object') {
+          if (s.mode === 'light' || s.mode === 'dark' || s.mode === 'amoled' || s.mode === 'oled' || s.mode === 'amoled_black') {
+            mode = s.mode === 'dark' ? 'amoled_black' : s.mode;
+          }
+          if (typeof s.accentColorId === 'string') accent = s.accentColorId;
+          if (s.animationSpeed === 'reduced') reduced = true;
+        }
+      }
+    } catch (e) {}
+
+    try {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        reduced = true;
+      }
+    } catch (e) {}
+
+    var accentAlias = { violet: 'roxo', rose: 'rosa', cyan: 'azul', amber: 'dourado', emerald: 'verde' };
+    accent = accentAlias[accent] || accent;
+
+    var bg = '#000000';
+    var fg = '#ffffff';
+    if (mode === 'light') {
+      bg = '#f8fafc';
+      fg = '#0f172a';
+      root.classList.remove('dark');
+      root.setAttribute('data-theme', 'light');
+    } else if (mode === 'amoled_black') {
+      bg = '#000000';
+      fg = '#ffffff';
+      root.classList.add('dark');
+      root.setAttribute('data-theme', 'amoled-pure');
+    } else {
+      root.classList.add('dark');
+      root.setAttribute('data-theme', 'oled');
+    }
+
+    var metaBg = mode === 'light' ? '#f8fafc' : '#000000';
+    root.setAttribute('data-accent', accent);
+    root.style.backgroundColor = bg;
+    root.style.setProperty('--splash-bg', bg);
+    root.style.setProperty('--splash-fg', fg);
+    if (reduced) root.setAttribute('data-splash-reduced', '1');
+
+    var metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', metaBg);
+  })();
+</script>
+```
+Importante: **não** coloque `class="bg-black"` fixo no `<body>`.
+
+---
+
+## 5. CSS COMPLETO: 3 TEMAS + AMOLED PRO NATIVO + LIQUID GLASS (`src/index.css`)
+
+```css
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer utilities {
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+}
+
+:root {
+  --bg-primary: #000000;
+  --chrome-blur-bg: rgba(0, 0, 0, 0.34);
+  --chrome-blur-bg-mid: rgba(0, 0, 0, 0.14);
+  --bg-surface: #09090b;
+  --bg-surface-elevated: rgba(20, 20, 22, 0.75);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --text-main: #ffffff;
+  --text-muted: #a1a1aa;
+  --accent: #9333ea;
+  --accent-rgb: 147, 51, 234;
+  --accent-hover: #a855f7;
+  --accent-glow: rgba(147, 51, 234, 0.35);
+  --glass-bg: rgba(255, 255, 255, 0.055);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+
+/* AMOLED Pro: preto absoluto + blurs difusos diagonais dinâmicos */
+[data-theme="oled"],
+[data-theme="amoled"] {
+  --bg-primary: #000000;
+  --chrome-blur-bg: rgba(0, 0, 0, 0.34);
+  --chrome-blur-bg-mid: rgba(0, 0, 0, 0.14);
+  --bg-surface: #09090b;
+  --bg-surface-elevated: rgba(18, 18, 22, 0.72);
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --text-main: #ffffff;
+  --text-muted: #a1a1aa;
+  --glass-bg: none;
+  --glass-bg-solid: rgba(255, 255, 255, 0.04);
+  --glass-border: rgba(255, 255, 255, 0.075);
+  --glass-highlight: rgba(255, 255, 255, 0.12);
+  --glass-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+
+/* AMOLED (puro): #000000 absoluto, zero iluminação/gradiente colorido */
+[data-theme="amoled-pure"],
+[data-theme="dark"] {
+  --bg-primary: #000000;
+  --chrome-blur-bg: #000000;
+  --chrome-blur-bg-mid: rgba(0, 0, 0, 0.72);
+  --bg-surface: #09090b;
+  --bg-surface-elevated: rgba(18, 18, 22, 0.82);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --text-main: #ffffff;
+  --text-muted: #a1a1aa;
+  --glass-bg: none;
+  --glass-bg-solid: rgba(255, 255, 255, 0.045);
+  --glass-border: rgba(255, 255, 255, 0.08);
+  --glass-highlight: rgba(255, 255, 255, 0.12);
+  --glass-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+
+/* Branco */
+[data-theme="light"] {
+  --bg-primary: #f4f6fa;
+  --chrome-blur-bg: #f4f6fa;
+  --chrome-blur-bg-mid: rgba(244, 246, 250, 0.72);
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: rgba(255, 255, 255, 0.82);
+  --border-subtle: rgba(15, 23, 42, 0.06);
+  --text-main: #0f172a;
+  --text-muted: #526074;
+  --glass-bg: none;
+  --glass-bg-solid: rgba(255, 255, 255, 0.72);
+  --glass-border: rgba(15, 23, 42, 0.07);
+  --glass-highlight: rgba(255, 255, 255, 0.75);
+  --glass-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+}
+
+/* Cores de destaque (padrão lilás/roxo) */
+[data-accent="roxo"], [data-accent="violet"] { --accent: #9333ea; --accent-rgb: 147, 51, 234; --accent-hover: #a855f7; --accent-glow: rgba(147, 51, 234, 0.35); }
+[data-accent="rosa"], [data-accent="rose"] { --accent: #db2777; --accent-rgb: 219, 39, 119; --accent-hover: #ec4899; --accent-glow: rgba(219, 39, 119, 0.35); }
+[data-accent="azul"], [data-accent="cyan"] { --accent: #2563eb; --accent-rgb: 37, 99, 235; --accent-hover: #3b82f6; --accent-glow: rgba(37, 99, 235, 0.35); }
+[data-accent="dourado"], [data-accent="amber"] { --accent: #d97706; --accent-rgb: 217, 119, 6; --accent-hover: #f59e0b; --accent-glow: rgba(217, 119, 6, 0.35); }
+[data-accent="verde"], [data-accent="emerald"] { --accent: #059669; --accent-rgb: 5, 150, 105; --accent-hover: #10b981; --accent-glow: rgba(5, 150, 105, 0.35); }
+[data-accent="vermelho"] { --accent: #dc2626; --accent-rgb: 220, 38, 38; --accent-hover: #ef4444; --accent-glow: rgba(220, 38, 38, 0.35); }
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { margin: 0; padding: 0; width: 100%; min-height: 100%; }
+html, body {
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+}
+input, textarea, select { font-size: 16px !important; touch-action: manipulation; }
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-main);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Plus Jakarta Sans", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.28s ease, color 0.25s ease;
+}
+
+html[data-theme="oled"], html[data-theme="amoled"], body.mode-amoled { background-color: #000000; color: #ffffff; }
+html[data-theme="amoled-pure"], html[data-theme="dark"], body.mode-amoled-pure, body.mode-dark { background-color: #000000; color: #ffffff; }
+html[data-theme="light"], body.mode-light { background-color: #f4f6fa; color: #0f172a; }
+
+/* AMOLED Pro — iluminação ambiental volumétrica nativa (sem imagem externa) */
+.amoled-ambient-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background-color: #000000;
+  isolation: isolate;
+}
+.amoled-ambient-layer.is-local { position: absolute; z-index: 0; }
+.amoled-glow {
+  position: absolute;
+  pointer-events: none;
+  will-change: background, opacity;
+  filter: blur(42px);
+  -webkit-filter: blur(42px);
+  transition: background 450ms ease, opacity 450ms ease;
+}
+.amoled-glow-top-right {
+  top: -12%;
+  right: -24%;
+  width: 96vw;
+  max-width: 760px;
+  height: 54vh;
+  max-height: 600px;
+  border-radius: 50%;
+  transform: rotate(-16deg);
+  background: radial-gradient(
+    ellipse at 54% 48%,
+    rgba(var(--accent-rgb), 0.34) 0%,
+    rgba(var(--accent-rgb), 0.22) 28%,
+    rgba(var(--accent-rgb), 0.08) 56%,
+    transparent 82%
+  );
+}
+.amoled-glow-mid-left {
+  top: 30%;
+  left: -30%;
+  width: 100vw;
+  max-width: 760px;
+  height: 50vh;
+  max-height: 560px;
+  border-radius: 50%;
+  transform: rotate(14deg);
+  background: radial-gradient(
+    ellipse at 44% 50%,
+    rgba(var(--accent-rgb), 0.44) 0%,
+    rgba(var(--accent-rgb), 0.28) 26%,
+    rgba(var(--accent-rgb), 0.11) 54%,
+    transparent 80%
+  );
+}
+.amoled-glow-bottom-right {
+  bottom: -14%;
+  right: -26%;
+  width: 94vw;
+  max-width: 740px;
+  height: 48vh;
+  max-height: 540px;
+  border-radius: 50%;
+  transform: rotate(-14deg);
+  background: radial-gradient(
+    ellipse at 56% 54%,
+    rgba(var(--accent-rgb), 0.3) 0%,
+    rgba(var(--accent-rgb), 0.18) 30%,
+    rgba(var(--accent-rgb), 0.07) 58%,
+    transparent 84%
+  );
+}
+.amoled-grain {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.055;
+  mix-blend-mode: soft-light;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 180px 180px;
+}
+
+/* Cards planos (sem backdrop-filter ou moldura pesada) */
+.glass-panel {
+  background-color: var(--glass-bg-solid);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+/* Cabeçalho e rodapé fixos com blur em máscara */
+.app-fixed-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  padding-top: calc(1.25rem + env(safe-area-inset-top));
+  padding-bottom: 1.75rem;
+  pointer-events: none;
+}
+.app-fixed-header::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-mask-image: linear-gradient(to bottom, black 50%, transparent 100%);
+  mask-image: linear-gradient(to bottom, black 50%, transparent 100%);
+  background: linear-gradient(to bottom, var(--chrome-blur-bg) 0%, var(--chrome-blur-bg-mid) 52%, transparent 100%);
+  pointer-events: none;
+}
+.app-fixed-header-inner { position: relative; z-index: 2; pointer-events: none; }
+.app-fixed-header-item { pointer-events: auto; }
+
+.app-bottom-blur {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(env(safe-area-inset-bottom, 0px) + 96px);
+  z-index: 40;
+  pointer-events: auto;
+  touch-action: none;
+}
+.app-bottom-blur::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-mask-image: linear-gradient(to top, black 50%, transparent 100%);
+  mask-image: linear-gradient(to top, black 50%, transparent 100%);
+  background: linear-gradient(to top, var(--chrome-blur-bg) 0%, var(--chrome-blur-bg-mid) 52%, transparent 100%);
+  pointer-events: none;
+}
+
+/* Liquid Glass minimalista e ultrafino (bordas 0.5px Retina / 1px fallback) */
+.liquid-glass {
+  background-color: rgba(255, 255, 255, 0.54);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.02) 100%);
+  backdrop-filter: blur(22px) saturate(170%);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  border: 0.5px solid rgba(15, 23, 42, 0.1);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.72);
+}
+.dark .liquid-glass {
+  background-color: rgba(22, 22, 26, 0.42);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.01) 100%);
+  border: 0.5px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28), inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+}
+.liquid-glass-pill {
+  background-color: rgba(255, 255, 255, 0.76);
+  border: 0.5px solid rgba(15, 23, 42, 0.06);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07), inset 0 0.5px 0 rgba(255, 255, 255, 0.9);
+  transition: transform 320ms cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+.dark .liquid-glass-pill {
+  background-color: rgba(255, 255, 255, 0.12);
+  border: 0.5px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2), inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+}
+.liquid-glass-btn {
+  background-color: rgba(255, 255, 255, 0.52);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  border: 0.5px solid rgba(15, 23, 42, 0.09);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05), inset 0 0.5px 0 rgba(255, 255, 255, 0.68);
+  color: #171717;
+}
+.dark .liquid-glass-btn {
+  background-color: rgba(255, 255, 255, 0.055);
+  border: 0.5px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+.liquid-glass-btn-active {
+  background-color: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(18px) saturate(175%);
+  -webkit-backdrop-filter: blur(18px) saturate(175%);
+  border: 0.5px solid rgba(15, 23, 42, 0.1);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.92);
+  color: #0a0a0a;
+}
+.dark .liquid-glass-btn-active {
+  background-color: rgba(255, 255, 255, 0.14);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.22), inset 0 0.5px 0 rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+@media (max-resolution: 1.5dppx) {
+  .liquid-glass, .dark .liquid-glass,
+  .liquid-glass-pill, .dark .liquid-glass-pill,
+  .liquid-glass-btn, .dark .liquid-glass-btn,
+  .liquid-glass-btn-active, .dark .liquid-glass-btn-active {
+    border-width: 1px;
+  }
+}
+
+/* Shimmer de miniatura e transições do sheet do player */
+@keyframes thumbShimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+.smart-thumb-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.09) 50%, transparent 100%);
+  animation: thumbShimmer 1.35s ease-in-out infinite;
+}
+.light .smart-thumb-shimmer::after {
+  background: linear-gradient(90deg, transparent 0%, rgba(15, 23, 42, 0.07) 50%, transparent 100%);
+}
+.oblivion-yt-wrapper { will-change: transform, opacity; }
+.oblivion-yt-wrapper > div, .oblivion-yt-wrapper iframe { width: 100% !important; height: 100% !important; border: 0; display: block; }
+.oblivion-sheet { transform: translate3d(0, var(--drag-y, 0px), 0); will-change: transform, opacity; }
+.oblivion-sheet.soltando { transition: transform 320ms cubic-bezier(0.32, 0.72, 0, 1), opacity 320ms ease, border-radius 320ms ease; }
+.oblivion-backdrop.soltando { transition: opacity 320ms ease; }
+.oblivion-video-shield { position: absolute; inset: 0; z-index: 60; display: none; background: transparent; pointer-events: none; }
+.oblivion-sheet.arrastando .oblivion-video-shield { display: block; pointer-events: auto; }
+.oblivion-sheet.arrastando { touch-action: none; }
+```
+
+---
+
+## 6. NORMALIZAÇÃO E SINCRONIZAÇÃO DE TEMAS (`src/context/AudioContext.tsx` & `src/services/firebase.ts`)
+
+```ts
+function normalizeThemeMode(raw?: string): ThemeSettings['mode'] {
+  if (raw === 'light') return 'light';
+  if (raw === 'amoled_black' || raw === 'dark') return 'amoled_black';
+  return 'amoled';
+}
+
+// No useEffect de sincronização de tema:
+useEffect(() => {
+  const root = document.documentElement;
+  const accentId = normalizeAccentId(themeSettings.accentColorId);
+  root.setAttribute('data-accent', accentId);
+  root.style.setProperty('--color-accent-hex', currentAccent.hex);
+
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (themeSettings.mode === 'light') {
+    root.setAttribute('data-theme', 'light');
+    root.classList.remove('dark');
+    root.classList.add('light');
+    root.style.removeProperty('--bg-primary');
+    root.style.backgroundColor = '#f4f6fa';
+    document.body.style.backgroundColor = '#f4f6fa';
+    document.body.classList.add('mode-light');
+    document.body.classList.remove('mode-amoled', 'mode-amoled-pure', 'mode-dark');
+    if (metaTheme) metaTheme.setAttribute('content', '#f4f6fa');
+  } else if (themeSettings.mode === 'amoled_black' || themeSettings.mode === 'dark') {
+    root.setAttribute('data-theme', 'amoled-pure');
+    root.classList.add('dark');
+    root.classList.remove('light');
+    root.style.setProperty('--bg-primary', '#000000');
+    root.style.backgroundColor = '#000000';
+    document.body.style.backgroundColor = '#000000';
+    document.body.classList.add('mode-amoled-pure');
+    document.body.classList.remove('mode-amoled', 'mode-dark', 'mode-light');
+    if (metaTheme) metaTheme.setAttribute('content', '#000000');
+  } else {
+    root.setAttribute('data-theme', 'oled');
+    root.classList.add('dark');
+    root.classList.remove('light');
+    root.style.removeProperty('--bg-primary');
+    root.style.backgroundColor = '#000000';
+    document.body.style.backgroundColor = '#000000';
+    document.body.classList.add('mode-amoled');
+    document.body.classList.remove('mode-amoled-pure', 'mode-dark', 'mode-light');
+    if (metaTheme) metaTheme.setAttribute('content', '#000000');
+  }
+
+  document.body.classList.remove('anim-snappy', 'anim-reduced');
+  if (themeSettings.animationSpeed === 'snappy') document.body.classList.add('anim-snappy');
+  else if (themeSettings.animationSpeed === 'reduced') document.body.classList.add('anim-reduced');
+}, [themeSettings.mode, themeSettings.animationSpeed, themeSettings.accentColorId, currentAccent]);
+
+// Em saveUserPrefsRemote (Firestore):
+mode:
+  settings.mode === 'light'
+    ? 'light'
+    : settings.mode === 'amoled_black' || settings.mode === 'dark'
+    ? 'amoled_black'
+    : 'amoled',
+```
+
+Seletor na tela de configurações (`src/components/settings/SettingsScreen.tsx`):
+```tsx
+<div className="grid grid-cols-3 gap-2">
+  <button
+    type="button"
+    onClick={() => updateThemeSettings({ mode: 'amoled_black' })}
+    className={`p-3 rounded-2xl text-left transition-all active:scale-[0.98] ${
+      themeSettings.mode === 'amoled_black' || themeSettings.mode === 'dark'
+        ? 'liquid-glass-btn-active'
+        : 'liquid-glass-btn'
+    }`}
+  >
+    <div className="flex items-center justify-between gap-1">
+      <Moon className="w-3.5 h-3.5 shrink-0" />
+      {(themeSettings.mode === 'amoled_black' || themeSettings.mode === 'dark') && (
+        <Check className={`w-3.5 h-3.5 ${currentAccent.textClass}`} />
+      )}
+    </div>
+    <p className="text-xs font-bold mt-2">AMOLED</p>
+  </button>
+
+  <button
+    type="button"
+    onClick={() => updateThemeSettings({ mode: 'amoled' })}
+    className={`p-3 rounded-2xl text-left transition-all active:scale-[0.98] ${
+      themeSettings.mode === 'amoled' ? 'liquid-glass-btn-active' : 'liquid-glass-btn'
+    }`}
+  >
+    <div className="flex items-center justify-between gap-1">
+      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+      {themeSettings.mode === 'amoled' && <Check className={`w-3.5 h-3.5 ${currentAccent.textClass}`} />}
+    </div>
+    <p className="text-xs font-bold mt-2">AMOLED Pro</p>
+  </button>
+
+  <button
+    type="button"
+    onClick={() => updateThemeSettings({ mode: 'light' })}
+    className={`p-3 rounded-2xl text-left transition-all active:scale-[0.98] ${
+      themeSettings.mode === 'light' ? 'liquid-glass-btn-active' : 'liquid-glass-btn'
+    }`}
+  >
+    <div className="flex items-center justify-between gap-1">
+      <Sun className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+      {themeSettings.mode === 'light' && <Check className={`w-3.5 h-3.5 ${currentAccent.textClass}`} />}
+    </div>
+    <p className="text-xs font-bold mt-2">Branco</p>
+  </button>
+</div>
+```
+
+---
+
+## 7. CAMADAS DE FUNDO FULL-BLEED (`src/App.tsx`)
+
+```tsx
+const isLight = themeSettings.mode === 'light';
+const isPureAmoled = themeSettings.mode === 'amoled_black' || themeSettings.mode === 'dark';
+const isAmoledPro = !isLight && !isPureAmoled;
+
+// Dentro de <main className="relative w-full min-h-screen ... pb-[calc(6.75rem+env(safe-area-inset-bottom))]">:
+<div
+  className="fixed inset-0 z-0 pointer-events-none transition-colors duration-300"
+  style={{ backgroundColor: isLight ? '#f4f6fa' : '#000000' }}
+  aria-hidden="true"
+/>
+
+{isAmoledPro && (
+  <div className="amoled-ambient-layer" aria-hidden="true">
+    <div className="amoled-glow amoled-glow-top-right" />
+    <div className="amoled-glow amoled-glow-mid-left" />
+    <div className="amoled-glow amoled-glow-bottom-right" />
+    <div className="amoled-grain" />
+  </div>
+)}
+
+{isLight && (
+  <div className="fixed inset-0 pointer-events-none overflow-hidden z-0" aria-hidden="true">
+    <div
+      className="absolute -top-32 -left-28 w-[58vw] max-w-[540px] aspect-square rounded-full blur-[120px] opacity-[0.12] transition-colors duration-500"
+      style={{ backgroundColor: 'var(--accent)' }}
+    />
+    <div
+      className="absolute bottom-[8%] -right-28 w-[54vw] max-w-[500px] aspect-square rounded-full blur-[130px] opacity-[0.08] transition-colors duration-500"
+      style={{ backgroundColor: 'var(--accent)' }}
+    />
+  </div>
+)}
+
+{/* Cada tela fica dentro de relative z-[1] */}
+<div className={activeTab === 'home' ? 'relative z-[1] block w-full tab-panel-active' : 'hidden'}>
+  ...
+</div>
+```
+Regra crítica de empilhamento: não coloque `isolation: isolate` no `<main>` se o header fixo estiver portado em `document.body` com `z-30`. O uso de `z-0` no fundo e `relative z-[1]` nas telas mantém `FixedScreenHeader` (`z-30`), `app-bottom-blur` (`z-40`), `BottomNav`/`MiniPlayer` (`z-[45]`) e `FullPlayerModal` (`z-50`/`z-[70]`) na ordem correta.
+
+---
+
+## 8. PLAYER: ORDEM EXATA, SUGESTÕES (`^`/`v`) E MENU DE TRÊS PONTINHOS (`...`) COMPLETO (`src/components/player/FullPlayerModal.tsx`)
+
+### 8.1 Fundo do sheet do player
+```tsx
+style={{
+  transformOrigin: 'center bottom',
+  touchAction: 'pan-y',
+  backgroundColor: isLight ? undefined : '#000000',
+}}
+className={`oblivion-sheet relative z-10 h-[100dvh] overflow-hidden select-none shadow-2xl ${
+  isLight ? 'bg-slate-50 text-slate-900' : 'text-white'
+}`}
+>
+  {!isLight && themeSettings.mode !== 'amoled_black' && themeSettings.mode !== 'dark' && (
+    <div className="amoled-ambient-layer is-local" aria-hidden="true">
+      <div className="amoled-glow amoled-glow-top-right" />
+      <div className="amoled-glow amoled-glow-mid-left" />
+      <div className="amoled-glow amoled-glow-bottom-right" />
+      <div className="amoled-grain" />
+    </div>
+  )}
+```
+
+### 8.2 Ordem exata dos 5 controles principais
+1. `previousTrack`
+2. `-10s` (`seek(Math.max(0, currentTime - 10))`)
+3. `togglePlayPause`
+4. `+10s` (`seek(Math.min(safeDuration, currentTime + 10))`)
+5. `nextTrack`
+
+```tsx
+<div className="flex items-center justify-between px-1 sm:px-2 pt-0.5 gap-1">
+  <button type="button" onClick={previousTrack} aria-label="Anterior" className="liquid-glass-btn w-11 h-11 rounded-full flex items-center justify-center active:scale-95 transition-transform shrink-0">
+    <SkipBack className="w-5 h-5 sm:w-6 sm:h-6 fill-current" />
+  </button>
+  <button type="button" onClick={() => seek(Math.max(0, currentTime - 10))} aria-label="Voltar 10 segundos" className="liquid-glass-btn h-10 px-2.5 rounded-full text-xs font-mono shrink-0 active:scale-95 transition-transform">
+    -10s
+  </button>
+  <button type="button" onClick={togglePlayPause} aria-label={isPlaying ? 'Pausar' : 'Reproduzir'} className="liquid-glass-btn-active w-16 h-16 rounded-full flex items-center justify-center active:scale-95 transition-transform shrink-0">
+    {isPlaying ? <Pause className="w-6 h-6 sm:w-7 sm:h-7 fill-current" /> : <Play className="w-6 h-6 sm:w-7 sm:h-7 fill-current translate-x-[1.5px]" />}
+  </button>
+  <button type="button" onClick={() => seek(Math.min(safeDuration, currentTime + 10))} aria-label="Avançar 10 segundos" className="liquid-glass-btn h-10 px-2.5 rounded-full text-xs font-mono shrink-0 active:scale-95 transition-transform">
+    +10s
+  </button>
+  <button type="button" onClick={nextTrack} aria-label="Próxima" className="liquid-glass-btn w-11 h-11 rounded-full flex items-center justify-center active:scale-95 transition-transform shrink-0">
+    <SkipForward className="w-5 h-5 sm:w-6 sm:h-6 fill-current" />
+  </button>
+</div>
+```
+
+### 8.3 Sugestões relacionadas horizontais infinitas (botão único `^` / `v`)
+```tsx
+const loadMoreRelated = useCallback(async (track: Track, reset = false) => {
+  if (!track?.id || relatedFetchingRef.current) return;
+  relatedFetchingRef.current = true;
+  setIsLoadingRelated(true);
+
+  if (reset) {
+    relatedPageRef.current = 0;
+    relatedTrackIdRef.current = track.id;
+  }
+  const page = relatedPageRef.current;
+  relatedPageRef.current = page + 1;
+
+  const cleanTitle = (track.title || '').replace(/[()\[\]|—\-]+/g, ' ').trim();
+  const words = cleanTitle.split(/\s+/).filter((w) => w.length > 2);
+  const shortTitle = words.slice(0, 3).join(' ');
+  const tinyTitle = words.slice(0, 2).join(' ');
+  const artist = (track.artist || '').trim();
+  const category = track.category && track.category !== 'Geral' ? track.category : '';
+
+  const baseQueries = [
+    `${artist} ${shortTitle}`.trim(),
+    `${artist} ${category || 'mais tocadas'}`.trim(),
+    `${shortTitle || artist} relacionados`.trim(),
+    `${artist} novidades`.trim(),
+    `${artist} mix`.trim(),
+    `${tinyTitle || artist} playlist`.trim(),
+    `${artist} ao vivo`.trim(),
+    `${category || 'música'} brasil`.trim(),
+  ].filter(Boolean);
+
+  const infiniteModifiers = ['hits', 'melhores', 'remix', 'acústico', 'oficial', '2025', 'top', 'clássicos'];
+  const query = page < baseQueries.length
+    ? baseQueries[page]
+    : `${artist || tinyTitle || 'música'} ${infiniteModifiers[page % infiniteModifiers.length]}`.trim();
+
+  try {
+    const fetched = await searchYouTubeOnline(query, 24, { fast: false, timeoutMs: 7000 });
+    if (relatedTrackIdRef.current !== track.id) return;
+    setRelatedVideos((prev) => {
+      const base = reset ? [] : prev;
+      const seen = new Set(base.map((t) => t.id));
+      seen.add(track.id);
+      return [...base, ...fetched.filter((item) => item?.id && !seen.has(item.id))];
+    });
+  } catch {
+    // ignore network errors silently
+  } finally {
+    if (relatedTrackIdRef.current === track.id) {
+      relatedFetchingRef.current = false;
+      setIsLoadingRelated(false);
+    }
+  }
+}, []);
+
+const handleToggleRelated = () => {
+  const nextOpen = !showRelatedVideos;
+  setShowRelatedVideos(nextOpen);
+  if (nextOpen && currentTrack && relatedVideos.length === 0) {
+    void loadMoreRelated(currentTrack, true);
+  }
+};
+
+const handleRelatedScroll = (e: React.UIEvent<HTMLDivElement>) => {
+  if (!currentTrack || relatedFetchingRef.current) return;
+  const el = e.currentTarget;
+  if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 260) {
+    void loadMoreRelated(currentTrack, false);
+  }
+};
+```
+
+### 8.4 Menu completo de três pontinhos (`...`) — TODAS as 8 opções reais
+Ordem exata:
+1. **Velocidade** (`showSpeedModal`: `0.75x`, `1x`, `1.25x`, `1.5x`, `2x`, exibe `playbackRate` atual)
+2. **Fila de reprodução** (`QueueDrawer`, exibe `queue.length`)
+3. **Picture-in-Picture (Janela flutuante)** (evento `oblivion-request-pip`)
+4. **Temporizador de Sono** (`SleepTimerModal`, exibe `sleepTimerMinutes` ativo)
+5. **Economia AMOLED** (`isBatterySaverOpen`: tela `#000000` com relógio, título/artista e `previousTrack`/`togglePlayPause`/`nextTrack`; toque sai)
+6. **Adicionar à Playlist** (`AddToPlaylistModal`)
+7. **Compartilhar** (`ShareModal`)
+8. **Salvar** (`href="https://pt1.savefrom.net/1-how-to-download-youtube-video-10Yu.html"` + `handleSaveClick()` que copia `https://www.youtube.com/watch?v=${currentTrack.id}` e exibe toast)
+
+```tsx
+const PLAYBACK_RATES: PlaybackRate[] = [0.75, 1, 1.25, 1.5, 2];
+const SAVEFROM_URL = 'https://pt1.savefrom.net/1-how-to-download-youtube-video-10Yu.html';
+
+const handleSaveClick = () => {
+  const videoUrl = `https://www.youtube.com/watch?v=${currentTrack.id}`;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(videoUrl).catch(() => {});
+  }
+  setDownloadToast(true);
+  window.setTimeout(() => setDownloadToast(false), 3000);
+};
+
+{showMoreMenu && (
+  <div className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-end justify-center sm:items-center sm:p-4" onClick={() => setShowMoreMenu(false)}>
+    <div
+      className={`border rounded-t-3xl sm:rounded-3xl p-5 pb-[calc(env(safe-area-inset-bottom,0px)+1.25rem)] max-w-sm w-full space-y-2 ${
+        isLight ? 'bg-white border-black/10 text-slate-900' : 'bg-zinc-950 border-white/15 text-white'
+      }`}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className={`flex items-center justify-between pb-2 border-b ${isLight ? 'border-black/10' : 'border-white/10'}`}>
+        <h3 className="text-sm font-bold">Opções</h3>
+        <button type="button" onClick={() => setShowMoreMenu(false)}>
+          <X className="w-4 h-4 text-zinc-400" />
+        </button>
+      </div>
+      <button type="button" onClick={() => { setShowMoreMenu(false); setShowSpeedModal(true); }} className="liquid-glass-btn w-full flex items-center justify-between px-4 py-3 rounded-2xl text-sm active:scale-[0.98] transition-transform">
+        <span className="flex items-center gap-2.5"><Clock className="w-4 h-4" style={{ color: 'var(--accent)' }} />Velocidade</span>
+        <span className="text-xs font-mono text-zinc-400">{playbackRate}x</span>
+      </button>
+      <button type="button" onClick={() => { setShowMoreMenu(false); setShowQueueDrawer(true); }} className="liquid-glass-btn w-full flex items-center justify-between px-4 py-3 rounded-2xl text-sm active:scale-[0.98] transition-transform">
+        <span className="flex items-center gap-2.5"><ListMusic className="w-4 h-4" style={{ color: 'var(--accent)' }} />Fila de reprodução</span>
+        <span className="text-xs font-mono text-zinc-400">{queue.length}</span>
+      </button>
+      <button type="button" onClick={() => { window.dispatchEvent(new CustomEvent('oblivion-request-pip')); setShowMoreMenu(false); }} className="liquid-glass-btn w-full flex items-center gap-2.5 px-4 py-3 rounded-2xl text-sm active:scale-[0.98] transition-transform">
+        <PictureInPicture2 className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+        Picture-in-Picture (Janela flutuante)
+      </button>
+      <button type="button" onClick={() => { setShowMoreMenu(false); setIsSleepModalOpen(true); }} className="liquid-glass-btn w-full flex items-center justify-between px-4 py-3 rounded-2xl text-sm active:scale-[0.98] transition-transform">
+        <span className="flex items-center gap-2.5"><Moon className="w-4 h-4" style={{ color: 'var(--accent)' }} />Temporizador de Sono</span>
+        {sleepTimerMinutes !== null && <span className="text-xs font-mono text-zinc-400">{sleepTimerMinutes}m</span>}
+      </button>
+      <button type="button" onClick={() => { setShowMoreMenu(false); setIsBatterySaverOpen(true); }} className="liquid-glass-btn w-full flex items-center gap-2.5 px-4 py-3 rounded-2xl text-sm active:scale-[0.98] transition-transform">
+        <BatteryCharging className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+        Economia AMOLED
+      </button>
+      <button type="button" onClick={() => { setShowMoreMenu(false); setIsPlaylistModalOpen(true); }} className="liquid-glass-btn w-full flex items-center gap-2.5 px-4 py-3 rounded-2xl text-sm active:scale-[0.98] transition-transform">
+        <Plus className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+        Adicionar à Playlist
+      </button>
+      <button type="button" onClick={() => { setShowMoreMenu(false); setIsShareModalOpen(true); }} className="liquid-glass-btn w-full flex items-center gap-2.5 px-4 py-3 rounded-2xl text-sm active:scale-[0.98] transition-transform">
+        <Share2 className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+        Compartilhar
+      </button>
+      <a
+        href={SAVEFROM_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={() => { handleSaveClick(); setShowMoreMenu(false); }}
+        className="liquid-glass-btn w-full flex items-center gap-2.5 px-4 py-3 rounded-2xl text-sm active:scale-[0.98] transition-transform"
+      >
+        <Download className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+        Salvar
+      </a>
+    </div>
+  </div>
+)}
+
+{showSpeedModal && (
+  <div className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowSpeedModal(false)}>
+    <div className={`border rounded-3xl p-5 max-w-xs w-full ${isLight ? 'bg-white border-black/10 text-slate-900' : 'bg-zinc-950 border-white/15 text-white'}`} onClick={(e) => e.stopPropagation()}>
+      <div className="flex items-center justify-between mb-4">
+        <h3 className="text-base font-semibold">Velocidade</h3>
+        <button type="button" onClick={() => setShowSpeedModal(false)}><X className="w-4 h-4 text-zinc-400" /></button>
+      </div>
+      <div className="grid grid-cols-5 gap-2">
+        {PLAYBACK_RATES.map((rate) => (
+          <button
+            key={rate}
+            type="button"
+            onClick={() => { setPlaybackRate(rate); setShowSpeedModal(false); }}
+            className={`py-2 text-xs font-mono rounded-full transition-all active:scale-95 ${
+              playbackRate === rate ? 'liquid-glass-btn-active font-bold' : 'liquid-glass-btn'
+            }`}
+          >
+            {rate}x
+          </button>
+        ))}
+      </div>
+    </div>
+  </div>
+)}
+```
+
+### 8.5 Tela Economia AMOLED (`isBatterySaverOpen`)
+```tsx
+if (isBatterySaverOpen) {
+  return (
+    <div
+      className="fixed inset-0 z-[70] bg-black text-zinc-500 flex flex-col justify-between px-8 pt-[calc(env(safe-area-inset-top,0px)+1.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] select-none"
+      onClick={() => setIsBatterySaverOpen(false)}
+    >
+      <div className="flex items-center justify-between text-xs text-zinc-600 font-mono uppercase">
+        <span className="flex items-center gap-2"><BatteryCharging className="w-3.5 h-3.5" />ECONOMIA AMOLED</span>
+        <span>{localClock}</span>
+      </div>
+      <div className="flex flex-col items-center text-center my-auto">
+        <span className="text-6xl font-light text-zinc-700 font-mono mb-6">{localClock}</span>
+        <span className="text-sm font-medium text-zinc-400 max-w-xs truncate">{currentTrack.title}</span>
+        <span className="text-xs text-zinc-600 mt-1">{currentTrack.artist}</span>
+        <div className="flex items-center gap-8 mt-10" onClick={(e) => e.stopPropagation()}>
+          <button type="button" onClick={previousTrack} className="p-3 text-zinc-600 hover:text-white"><SkipBack className="w-6 h-6" /></button>
+          <button type="button" onClick={togglePlayPause} className="w-14 h-14 rounded-full border border-zinc-800 flex items-center justify-center text-zinc-300">
+            {isPlaying ? <Pause className="w-6 h-6 fill-current" /> : <Play className="w-6 h-6 fill-current translate-x-[1.5px]" />}
+          </button>
+          <button type="button" onClick={nextTrack} className="p-3 text-zinc-600 hover:text-white"><SkipForward className="w-6 h-6" /></button>
+        </div>
+      </div>
+      <div className="text-center text-[11px] text-zinc-700 uppercase">Toque na tela para sair</div>
+    </div>
+  );
+}
+```
+
+### 8.6 Submodais completos do menu `...`
+
+- `src/components/player/QueueDrawer.tsx`: lista da fila com capa 16:9 (`SmartThumbnail`), destaque para item ativo (`currentTrack?.id === track.id && queueIndex === idx`), `playTrack(track, queue)`, `reorderQueue(idx, idx - 1 / idx + 1)`, `removeFromQueue(idx)` e `clearQueue()`.
+- `src/components/modals/AddToPlaylistModal.tsx`: preview 16:9 da faixa, lista de playlists com badge `Adicionado`, `addTrackToPlaylist(pl.id, track)` e formulário `Criar Nova Playlist` (`createPlaylist` + `addTrackToPlaylist`).
+- `src/components/modals/SleepTimerModal.tsx`: presets `[15, 30, 45, 60, 90, 120]`, badge de timer ativo com botão `Desativar` (`setSleepTimer(null)`) e input numérico `Duração personalizada...` (`min="1" max="300"`).
+- `src/components/modals/ShareModal.tsx`: validação de ID YouTube (`/^[a-zA-Z0-9_-]{11}$/`), preview 16:9, input readOnly com `https://www.youtube.com/watch?v=...`, botão `Copiar` com feedback `Copiado!` por 2s e link externo `Abrir Vídeo Original`.
+
+---
+
+## 9. `src/components/common/SmartThumbnail.tsx` (COMPLETO)
+
+```tsx
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Play, User as UserIcon } from 'lucide-react';
+import { extractYouTubeId } from '../../utils/youtube';
+
+export type ThumbnailSize = 'small' | 'medium' | 'large';
+export interface SmartThumbnailProps {
+  src?: string;
+  highResSrc?: string;
+  videoId?: string;
+  alt: string;
+  className?: string;
+  containerClassName?: string;
+  loading?: 'lazy' | 'eager';
+  priority?: boolean;
+  size?: ThumbnailSize;
+  draggable?: boolean;
+  variant?: 'video' | 'avatar' | 'square';
+  fallbackLabel?: string;
+}
+
+const MAX_CACHE_ENTRIES = 600;
+const TRANSIENT_FAIL_TTL_MS = 60_000;
+const resolvedUrlCache = new Map<string, string>();
+const failedUrlCache = new Map<string, number>();
+const inFlightProbeCache = new Map<string, Promise<string | null>>();
+
+const PREFETCH_MAX_CONCURRENT = 4;
+let activePrefetchCount = 0;
+const prefetchQueue: Array<{ cacheKey: string; urls: string[] }> = [];
+const queuedPrefetchKeys = new Set<string>();
+
+function isFailed(url: string): boolean {
+  const expiresAt = failedUrlCache.get(url);
+  if (expiresAt === undefined) return false;
+  if (expiresAt !== Infinity && Date.now() > expiresAt) {
+    failedUrlCache.delete(url);
+    return false;
+  }
+  return true;
+}
+function setResolved(cacheKey: string, url: string) {
+  if (resolvedUrlCache.size >= MAX_CACHE_ENTRIES) {
+    const firstKey = resolvedUrlCache.keys().next().value;
+    if (firstKey) resolvedUrlCache.delete(firstKey);
+  }
+  resolvedUrlCache.set(cacheKey, url);
+}
+function markFailed(url: string, permanent = false) {
+  if (failedUrlCache.size >= MAX_CACHE_ENTRIES * 2) {
+    const first = failedUrlCache.keys().next().value;
+    if (first) failedUrlCache.delete(first);
+  }
+  failedUrlCache.set(url, permanent ? Infinity : Date.now() + TRANSIENT_FAIL_TTL_MS);
+}
+function normalizeUrl(url?: string): string {
+  if (!url) return '';
+  const trimmed = url.trim();
+  return trimmed ? (trimmed.startsWith('//') ? `https:${trimmed}` : trimmed) : '';
+}
+function resolveYouTubeId(src?: string, highResSrc?: string, videoId?: string): string | null {
+  if (videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId.trim())) return videoId.trim();
+  for (const candidate of [src, highResSrc]) {
+    if (!candidate) continue;
+    const viMatch = candidate.match(/\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//);
+    if (viMatch?.[1]) return viMatch[1];
+    const extracted = extractYouTubeId(candidate);
+    if (extracted) return extracted;
+  }
+  return null;
+}
+function isLowGuaranteedYtRes(url: string): boolean {
+  return /\/(?:maxresdefault|sddefault)\.(?:jpg|webp)/i.test(url);
+}
+function buildCacheKey(src?: string, highResSrc?: string, videoId?: string, size: ThumbnailSize = 'medium'): string {
+  const ytId = resolveYouTubeId(src, highResSrc, videoId);
+  return ytId ? `yt:${ytId}:${size}` : `url:${normalizeUrl(src) || normalizeUrl(highResSrc)}`;
+}
+function buildCandidates(src?: string, highResSrc?: string, videoId?: string, size: ThumbnailSize = 'medium'): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw?: string) => {
+    const normalized = normalizeUrl(raw);
+    if (!normalized || seen.has(normalized) || isFailed(normalized)) return;
+    seen.add(normalized);
+    out.push(normalized);
+  };
+  const ytId = resolveYouTubeId(src, highResSrc, videoId);
+  const normSrc = normalizeUrl(src);
+  const normHigh = normalizeUrl(highResSrc);
+  if (ytId) {
+    if (size === 'small') {
+      push(`https://i.ytimg.com/vi/${ytId}/mqdefault.jpg`);
+      push(`https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`);
+      if (normSrc && !isLowGuaranteedYtRes(normSrc)) push(normSrc);
+      push(`https://img.youtube.com/vi/${ytId}/mqdefault.jpg`);
+      push(`https://img.youtube.com/vi/${ytId}/default.jpg`);
+    } else if (size === 'large') {
+      if (normHigh) push(normHigh);
+      push(`https://i.ytimg.com/vi/${ytId}/maxresdefault.jpg`);
+      push(`https://i.ytimg.com/vi/${ytId}/sddefault.jpg`);
+      push(`https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`);
+      if (normSrc) push(normSrc);
+      push(`https://i.ytimg.com/vi/${ytId}/mqdefault.jpg`);
+      push(`https://img.youtube.com/vi/${ytId}/hqdefault.jpg`);
+    } else {
+      if (normSrc && !isLowGuaranteedYtRes(normSrc)) push(normSrc);
+      push(`https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`);
+      push(`https://i.ytimg.com/vi/${ytId}/mqdefault.jpg`);
+      push(`https://img.youtube.com/vi/${ytId}/hqdefault.jpg`);
+      push(`https://img.youtube.com/vi/${ytId}/mqdefault.jpg`);
+      push(`https://img.youtube.com/vi/${ytId}/default.jpg`);
+    }
+  } else {
+    push(normHigh);
+    push(normSrc);
+  }
+  return out;
+}
+function getFastBaseUrl(src?: string, highResSrc?: string, videoId?: string): string | null {
+  const ytId = resolveYouTubeId(src, highResSrc, videoId);
+  if (!ytId) return null;
+  const cachedMed = resolvedUrlCache.get(`yt:${ytId}:medium`) || resolvedUrlCache.get(`yt:${ytId}:small`);
+  if (cachedMed && !isFailed(cachedMed)) return cachedMed;
+  const hq = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+  if (!isFailed(hq)) return hq;
+  const mq = `https://i.ytimg.com/vi/${ytId}/mqdefault.jpg`;
+  return !isFailed(mq) ? mq : null;
+}
+function isLikelyYouTubePlaceholder(img: HTMLImageElement, url: string): boolean {
+  if (img.naturalWidth === 120 && img.naturalHeight === 90 && /\/(maxresdefault|sddefault|hqdefault|mqdefault)\.(jpg|webp)/i.test(url)) return true;
+  return img.naturalWidth === 0 || img.naturalHeight === 0;
+}
+function probeImageUrl(url: string): Promise<string | null> {
+  if (isFailed(url)) return Promise.resolve(null);
+  const existing = inFlightProbeCache.get(url);
+  if (existing) return existing;
+  const promise = new Promise<string | null>((resolve) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => {
+      if (isLikelyYouTubePlaceholder(img, url)) { markFailed(url, true); resolve(null); }
+      else resolve(url);
+      inFlightProbeCache.delete(url);
+    };
+    img.onerror = () => { markFailed(url, false); inFlightProbeCache.delete(url); resolve(null); };
+    img.src = url;
+  });
+  inFlightProbeCache.set(url, promise);
+  return promise;
+}
+function drainPrefetchQueue() {
+  while (activePrefetchCount < PREFETCH_MAX_CONCURRENT && prefetchQueue.length > 0) {
+    const job = prefetchQueue.shift();
+    if (!job) break;
+    queuedPrefetchKeys.delete(job.cacheKey);
+    if (resolvedUrlCache.has(job.cacheKey)) continue;
+    const firstValid = job.urls.find((u) => !isFailed(u));
+    if (!firstValid) continue;
+    activePrefetchCount += 1;
+    void probeImageUrl(firstValid)
+      .then((okUrl) => {
+        if (okUrl) setResolved(job.cacheKey, okUrl);
+        else {
+          const nextUrls = job.urls.filter((u) => u !== firstValid && !isFailed(u));
+          if (nextUrls.length > 0 && !queuedPrefetchKeys.has(job.cacheKey)) {
+            queuedPrefetchKeys.add(job.cacheKey);
+            prefetchQueue.push({ cacheKey: job.cacheKey, urls: nextUrls });
+          }
+        }
+      })
+      .finally(() => { activePrefetchCount = Math.max(0, activePrefetchCount - 1); drainPrefetchQueue(); });
+  }
+}
+export function prefetchThumbnails(items: Array<{ id?: string; thumbnail?: string; highResThumbnail?: string }>, size: ThumbnailSize = 'medium') {
+  if (typeof window === 'undefined' || !Array.isArray(items) || items.length === 0) return;
+  for (const item of items) {
+    const cacheKey = buildCacheKey(item.thumbnail, item.highResThumbnail, item.id, size);
+    if (resolvedUrlCache.has(cacheKey) || queuedPrefetchKeys.has(cacheKey)) continue;
+    const urls = buildCandidates(item.thumbnail, item.highResThumbnail, item.id, size);
+    if (urls.length === 0) continue;
+    queuedPrefetchKeys.add(cacheKey);
+    prefetchQueue.push({ cacheKey, urls });
+  }
+  drainPrefetchQueue();
+}
+
+const SmartThumbnailInner: React.FC<SmartThumbnailProps> = ({
+  src, highResSrc, videoId, alt, className = 'w-full h-full object-cover', containerClassName = '',
+  loading = 'lazy', priority = false, size = 'medium', draggable = false, variant = 'video', fallbackLabel,
+}) => {
+  const cacheKey = useMemo(() => buildCacheKey(src, highResSrc, videoId, size), [src, highResSrc, videoId, size]);
+  const cachedUrl = resolvedUrlCache.get(cacheKey) || null;
+  const candidates = useMemo(() => {
+    const base = buildCandidates(src, highResSrc, videoId, size);
+    return cachedUrl && !isFailed(cachedUrl) ? [cachedUrl, ...base.filter((u) => u !== cachedUrl)] : base;
+  }, [src, highResSrc, videoId, size, cachedUrl]);
+
+  const [index, setIndex] = useState(0);
+  const [loaded, setLoaded] = useState<boolean>(() => Boolean(cachedUrl));
+  const [failed, setFailed] = useState<boolean>(candidates.length === 0);
+  const [retryToken, setRetryToken] = useState(0);
+  const [fastBaseFailed, setFastBaseFailed] = useState(false);
+  const [largeUpgradeUrl, setLargeUpgradeUrl] = useState<string | null>(() => (size === 'large' && cachedUrl ? cachedUrl : null));
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const retriedUrlsRef = useRef<Set<string>>(new Set());
+  const retryTimerRef = useRef<number | null>(null);
+  const prevCacheKeyRef = useRef<string>(cacheKey);
+  const fastBaseUrl = useMemo(() => (size === 'large' && !cachedUrl ? getFastBaseUrl(src, highResSrc, videoId) : null), [size, cachedUrl, src, highResSrc, videoId]);
+
+  useEffect(() => {
+    if (size !== 'large' || cachedUrl) { setLargeUpgradeUrl(size === 'large' && cachedUrl ? cachedUrl : null); return; }
+    const ytId = resolveYouTubeId(src, highResSrc, videoId);
+    const highCandidates = [normalizeUrl(highResSrc), ytId ? `https://i.ytimg.com/vi/${ytId}/maxresdefault.jpg` : '', ytId ? `https://i.ytimg.com/vi/${ytId}/sddefault.jpg` : '']
+      .filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx && !isFailed(u));
+    if (highCandidates.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      for (const candidate of highCandidates) {
+        const ok = await probeImageUrl(candidate);
+        if (cancelled) return;
+        if (ok) { setResolved(cacheKey, ok); setLargeUpgradeUrl(ok); return; }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [size, cachedUrl, src, highResSrc, videoId, cacheKey]);
+
+  useEffect(() => {
+    if (prevCacheKeyRef.current === cacheKey) return;
+    prevCacheKeyRef.current = cacheKey;
+    if (retryTimerRef.current !== null) { window.clearTimeout(retryTimerRef.current); retryTimerRef.current = null; }
+    retriedUrlsRef.current.clear();
+    const hit = resolvedUrlCache.get(cacheKey);
+    setIndex(0); setLoaded(Boolean(hit)); setFailed(candidates.length === 0); setRetryToken(0); setFastBaseFailed(false); setLargeUpgradeUrl(size === 'large' && hit ? hit : null);
+    return () => { if (retryTimerRef.current !== null) { window.clearTimeout(retryTimerRef.current); retryTimerRef.current = null; } };
+  }, [cacheKey, candidates.length, size]);
+
+  useEffect(() => () => { if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current); }, []);
+
+  const activeFastBase = !fastBaseFailed ? fastBaseUrl : null;
+  const currentUrl = size === 'large' ? largeUpgradeUrl || activeFastBase || candidates[index] : candidates[index];
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (!img || !currentUrl) return;
+    if (img.complete && img.naturalWidth > 0 && !isLikelyYouTubePlaceholder(img, currentUrl)) {
+      setResolved(cacheKey, currentUrl); setLoaded(true); setFailed(false);
+    }
+  }, [currentUrl, cacheKey]);
+
+  const advance = (failedUrl?: string, permanent = false) => {
+    if (failedUrl) {
+      markFailed(failedUrl, permanent);
+      if (size === 'large' && failedUrl === fastBaseUrl) setFastBaseFailed(true);
+      if (size === 'large' && failedUrl === largeUpgradeUrl) setLargeUpgradeUrl(null);
+    }
+    setLoaded(false);
+    if (index + 1 < candidates.length) setIndex((prev) => prev + 1);
+    else if (!activeFastBase || failedUrl === activeFastBase) setFailed(true);
+  };
+
+  const handleLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    if (currentUrl && isLikelyYouTubePlaceholder(img, currentUrl)) { advance(currentUrl, true); return; }
+    if (currentUrl) setResolved(cacheKey, currentUrl);
+    setLoaded(true); setFailed(false);
+  };
+
+  const handleError = () => {
+    if (!currentUrl) { setFailed(true); return; }
+    const isYtStatic = /(?:ytimg|youtube)\.com\/vi/i.test(currentUrl);
+    if (!isYtStatic && !retriedUrlsRef.current.has(currentUrl)) {
+      retriedUrlsRef.current.add(currentUrl);
+      retryTimerRef.current = window.setTimeout(() => setRetryToken((n) => n + 1), 600);
+      return;
+    }
+    advance(currentUrl, false);
+  };
+
+  const effectiveLoading: 'eager' | 'lazy' = priority || loading === 'eager' ? 'eager' : 'lazy';
+  const fetchPriorityAttr = priority ? 'high' : 'auto';
+  const initial = (fallbackLabel || alt || '').trim().charAt(0).toUpperCase();
+
+  return (
+    <div className={`relative w-full h-full overflow-hidden ${variant === 'avatar' ? 'bg-zinc-800/70' : 'bg-zinc-900/75'} ${containerClassName}`}>
+      {!loaded && !failed && <div aria-hidden="true" className="smart-thumb-shimmer absolute inset-0 bg-white/[0.04] dark:bg-white/[0.05] overflow-hidden" />}
+      {!failed && currentUrl ? (
+        <img
+          ref={imgRef}
+          src={retryToken > 0 ? `${currentUrl}${currentUrl.includes('?') ? '&' : '?'}r=${retryToken}` : currentUrl}
+          alt={alt}
+          loading={effectiveLoading}
+          decoding={priority ? 'sync' : 'async'}
+          draggable={draggable}
+          referrerPolicy="no-referrer"
+          {...({ fetchpriority: fetchPriorityAttr } as Record<string, string>)}
+          onLoad={handleLoad}
+          onError={handleError}
+          className={`${className} transition-opacity duration-150 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+        />
+      ) : (
+        <div role="img" aria-label={alt} className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-gradient-to-br from-white/[0.07] via-white/[0.03] to-black/30 text-zinc-400">
+          {variant === 'avatar' ? (
+            initial ? <span className="text-sm font-bold text-white/80">{initial}</span> : <UserIcon className="w-1/2 h-1/2 max-w-[24px] max-h-[24px] opacity-70" />
+          ) : (
+            <div className="w-8 h-8 rounded-full border border-white/15 bg-white/[0.06] flex items-center justify-center">
+              <Play className="w-3.5 h-3.5 text-white/60 fill-current ml-0.5" />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const SmartThumbnail = React.memo(SmartThumbnailInner);
+```
+
+---
+
+## 10. BARRA DE NAVEGAÇÃO INFERIOR (`src/components/navigation/BottomNav.tsx`)
+
+```tsx
+<div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-0 right-0 z-[45] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] flex items-center justify-center pointer-events-none select-none">
+  <nav aria-label="Navegação principal" className="pointer-events-auto liquid-glass rounded-full p-1.5 relative grid grid-cols-4 items-center w-full max-w-[360px]">
+    <div
+      aria-hidden="true"
+      className="liquid-glass-pill absolute top-1.5 bottom-1.5 left-1.5 rounded-full pointer-events-none"
+      style={{ width: 'calc((100% - 12px) / 4)', transform: `translateX(${activeIndex * 100}%)` }}
+    />
+    {NAV_ITEMS.map((item) => {
+      const Icon = item.icon;
+      const active = activeTab === item.id;
+      return (
+        <button
+          key={item.id}
+          type="button"
+          onClick={() => handleNavClick(item.id)}
+          aria-label={item.label}
+          aria-current={active ? 'page' : undefined}
+          className={`relative z-10 h-12 min-h-[48px] rounded-full flex items-center justify-center transition-all duration-200 active:scale-95 ${
+            active ? 'text-neutral-950 dark:text-white' : 'text-neutral-600/85 dark:text-neutral-300/70 hover:text-neutral-900 dark:hover:text-white'
+          }`}
+        >
+          <Icon className="w-[22px] h-[22px]" strokeWidth={active ? 2.35 : 1.85} />
+        </button>
+      );
+    })}
+  </nav>
+</div>
+```
+
+---
+
+## 11. RESPONSIVIDADE, SAFE AREAS E CHECKLIST DE INTEGRAÇÃO NO STARPLAY
+
+1. Remova wrappers `max-w-lg mx-auto` / `max-w-2xl mx-auto` de telas, cabeçalhos e perfil (use `w-full` + `pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]`).
+2. Cabeçalho fixo com `padding-top: calc(1.25rem + env(safe-area-inset-top))` e rodapé com `env(safe-area-inset-bottom)`.
+3. Inputs com `font-size: 16px !important` para evitar zoom automático no iOS Safari.
+4. Ao adaptar para o StarPlay:
+   - Mapeie `NAV_ITEMS` para as abas/rotas reais do StarPlay (ajuste `grid-cols-N` e `width: calc((100% - 12px) / N)`).
+   - Conecte `useAudio()` / `updateThemeSettings` / `searchYouTubeOnline` / `oblivion-request-pip` aos serviços já existentes do StarPlay.
+   - Valide os 3 temas: **AMOLED** (`#000000` absoluto mesmo trocando a cor), **AMOLED Pro** (`#000000` + 3 blurs difusos diagonais + grão acompanhando `--accent-rgb`), **Branco** (tema claro preservado).
+   - Valide a ordem do player (`previousTrack`, `-10s`, `togglePlayPause`, `+10s`, `nextTrack`), o botão `^`/`v` de sugestões relacionadas e todas as 8 opções do menu `...`.
+   - Rode `npm run lint` (`tsc --noEmit`) e `npm run build`.

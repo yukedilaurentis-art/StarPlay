@@ -1,0 +1,803 @@
+Aplique no aplicativo as alterações abaixo exatamente como especificadas, sem alterar buscas, playlists, canais ou funcionalidades fora do escopo pedido. NÃO mencione o estilo visual dos botões em nenhum texto ou descrição da interface.
+
+================================================================
+1. SINCRONIZAÇÃO DO PLAYER DE VÍDEO DURANTE O ARRASTO (ZERO RELOAD)
+================================================================
+Regras obrigatórias:
+- Nunca recrie, remova ou mova o iframe do YouTube no DOM durante abertura, arrasto, fechamento ou troca entre Áudio e Vídeo.
+- A troca de vídeo usa apenas loadVideoById pela API do YouTube.
+- Guarde dragY em ref (não em React state durante o movimento) e atualize o sheet e o container único do vídeo (#oblivion-yt-shell) no mesmo requestAnimationFrame usando transform: translate3d(...) scale(...), sem transition enquanto arrasta.
+- Ao soltar, aplique a mesma transition nos dois: transform 320ms cubic-bezier(0.32, 0.72, 0, 1).
+- Durante o arrasto (.arrastando), ative uma camada transparente (.oblivion-video-shield) sobre o vídeo para o iframe não roubar o toque, restaurando ao soltar.
+- Suporte pointermove e touchmove.
+- No modo Áudio, mantenha o iframe montado e tocando com visibility: hidden e pointer-events: none.
+- No iOS nativo (WKWebView em .github/workflows/ios-build.yml), sincronize o frame com setDragTransform usando UIViewPropertyAnimator com a mesma curva cubic-bezier(0.32, 0.72, 0, 1), sem cancelar a animação quando updateVideoRect receber o mesmo frame, e sempre resetando pwv.transform = .identity antes de redefinir pwv.frame.
+
+--- src/index.css (sheet, player e shield) ---
+```css
+.oblivion-yt-wrapper {
+  will-change: transform, opacity;
+}
+
+.oblivion-yt-wrapper > div,
+.oblivion-yt-wrapper iframe {
+  width: 100% !important;
+  height: 100% !important;
+  border: 0;
+  display: block;
+}
+
+.oblivion-sheet {
+  transform: translate3d(0, var(--drag-y, 0px), 0);
+  will-change: transform, opacity;
+}
+
+.oblivion-sheet.soltando {
+  transition:
+    transform 320ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 320ms ease,
+    border-radius 320ms ease;
+}
+
+.oblivion-backdrop.soltando {
+  transition: opacity 320ms ease;
+}
+
+.oblivion-video-shield {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: none;
+  background: transparent;
+  pointer-events: none;
+}
+
+.oblivion-sheet.arrastando .oblivion-video-shield {
+  display: block;
+  pointer-events: auto;
+}
+
+.oblivion-sheet.arrastando {
+  touch-action: none;
+}
+```
+
+--- src/components/player/HiddenYouTubeEngine.tsx (wrapper único #oblivion-yt-shell) ---
+```tsx
+const isWebVideoVisible = Boolean(
+  currentTrack &&
+    (videoSlotRect?.visible || isAndroidPipActive) &&
+    !hasIosBridge &&
+    !waitingForIosBridge &&
+    !(isAndroidNative && androidAudioFallbackForId === currentTrack.id)
+);
+
+useEffect(() => {
+  const el = ytMountRef.current;
+  if (!el) return;
+  if (!isWebVideoVisible || isAndroidPipActive) {
+    el.style.transform = '';
+    el.style.transition = '';
+    el.style.transformOrigin = '';
+  }
+}, [isWebVideoVisible, isAndroidPipActive]);
+
+{activeWebIframeMount && (
+  <div
+    id="oblivion-yt-shell"
+    ref={ytMountRef}
+    className={
+      isAndroidPipActive
+        ? 'oblivion-yt-wrapper fixed inset-0 w-screen h-screen z-[9999] overflow-hidden bg-black'
+        : isWebVideoVisible
+          ? 'oblivion-yt-wrapper fixed z-[55] overflow-hidden bg-black'
+          : 'oblivion-yt-wrapper fixed bottom-0 right-0 pointer-events-none z-[-1] w-[320px] h-[180px] overflow-hidden'
+    }
+    style={
+      isAndroidPipActive
+        ? { borderRadius: 0, visibility: 'visible', opacity: 1 }
+        : isWebVideoVisible && videoSlotRect
+          ? {
+              top: `${videoSlotRect.top}px`,
+              left: `${videoSlotRect.left}px`,
+              width: `${videoSlotRect.width}px`,
+              height: `${videoSlotRect.height}px`,
+              borderRadius: `${videoSlotRect.radius ?? 24}px`,
+              clipPath: videoSlotRect.clipPath || undefined,
+              transformOrigin: '0 0',
+              visibility: 'visible',
+            }
+          : {
+              visibility: 'hidden',
+              opacity: 0.001,
+              pointerEvents: 'none',
+            }
+    }
+    aria-hidden={!isWebVideoVisible}
+  />
+)}
+```
+
+--- src/components/player/FullPlayerModal.tsx (refs, medição sem escala, rAF sincronizado e gestos) ---
+```tsx
+const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+const backdropRef = useRef<HTMLDivElement | null>(null);
+const dragStartYRef = useRef(0);
+const dragStartXRef = useRef(0);
+const dragStartTimeRef = useRef(0);
+const dragTrackingRef = useRef(false);
+const isDraggingRef = useRef(false);
+const dragLockedRef = useRef<'y' | 'none' | null>(null);
+const dragYRef = useRef(0);
+const dragRafRef = useRef<number | null>(null);
+const activePointerIdRef = useRef<number | null>(null);
+const baseStageRectRef = useRef<{ x: number; y: number; w: number; h: number; radius: number } | null>(null);
+const shouldShowVideoPlayerRef = useRef(false);
+const visualOpenRef = useRef(false);
+
+const shouldShowVideoPlayer = Boolean(
+  currentTrack && isRendered && isVideoModeActive && !anyOverlayOpen
+);
+shouldShowVideoPlayerRef.current = shouldShowVideoPlayer;
+
+const measureUnscaledStageRect = useCallback(() => {
+  const stage = document.getElementById('app-media-stage') || videoSlotRef.current;
+  const sheet = scrollContainerRef.current;
+  if (!stage || !sheet) return null;
+  let x = 0;
+  let y = 0;
+  let el: HTMLElement | null = stage;
+  while (el && el !== sheet) {
+    x += el.offsetLeft - el.scrollLeft;
+    y += el.offsetTop - el.scrollTop;
+    el = el.offsetParent as HTMLElement | null;
+  }
+  const w = Math.max(10, stage.offsetWidth - 2);
+  const h = Math.max(10, stage.offsetHeight - 2);
+  if (w < 10 || h < 10) return null;
+  return { x: x + 1, y: y + 1, w, h, radius: 23 };
+}, []);
+
+const applySheetTransform = useCallback(
+  (dy: number, opts?: { withTransition?: boolean; dragging?: boolean; closing?: boolean }) => {
+    const sheet = scrollContainerRef.current;
+    const backdrop = backdropRef.current;
+    const withTransition = Boolean(opts?.withTransition);
+    const dragging = Boolean(opts?.dragging);
+    const closing = Boolean(opts?.closing);
+
+    const clampedDy = Math.max(0, dy);
+    const progress = Math.min(1, clampedDy / 360);
+    const scale = 1 - progress * 0.08;
+    const opacity = closing ? 0 : Math.max(0.25, 1 - progress * 0.65);
+    const backdropOpacity = closing ? 0 : Math.max(0, 1 - progress);
+    const radius = clampedDy > 1 ? 28 : 0;
+
+    if (sheet) {
+      sheet.classList.toggle('arrastando', dragging);
+      sheet.classList.toggle('soltando', withTransition);
+      sheet.style.setProperty('--drag-y', `${clampedDy}px`);
+      sheet.style.transformOrigin = 'center bottom';
+      sheet.style.transform = `translate3d(0px, ${clampedDy}px, 0px) scale(${scale})`;
+      sheet.style.opacity = `${opacity}`;
+      sheet.style.borderRadius = `${radius}px`;
+    }
+
+    if (backdrop) {
+      backdrop.classList.toggle('soltando', withTransition);
+      backdrop.style.opacity = `${backdropOpacity}`;
+    }
+
+    if (hasIosBridge) {
+      if (shouldShowVideoPlayerRef.current || closing) {
+        sendIosNativePlayerCommand({
+          cmd: 'setDragTransform',
+          dy: clampedDy,
+          scale,
+          opacity,
+          durationMs: withTransition ? 320 : 0,
+        });
+      }
+      return;
+    }
+
+    const shell = document.getElementById('oblivion-yt-shell');
+    const r = baseStageRectRef.current;
+    if (shell && r && (shouldShowVideoPlayerRef.current || closing)) {
+      const ox = window.innerWidth / 2;
+      const oy = window.innerHeight;
+      const tx = (ox - r.x) * (1 - scale);
+      const ty = (oy - r.y) * (1 - scale) + clampedDy;
+      shell.style.transformOrigin = '0 0';
+      shell.style.transition = withTransition
+        ? 'transform 320ms cubic-bezier(0.32, 0.72, 0, 1), opacity 320ms ease'
+        : 'none';
+      shell.style.transform = `translate3d(${tx}px, ${ty}px, 0px) scale(${scale})`;
+      shell.style.opacity = `${opacity}`;
+      shell.style.pointerEvents = dragging || closing ? 'none' : 'auto';
+    }
+  },
+  [hasIosBridge]
+);
+
+const scheduleDragFrame = useCallback(() => {
+  if (dragRafRef.current !== null) return;
+  dragRafRef.current = window.requestAnimationFrame(() => {
+    dragRafRef.current = null;
+    applySheetTransform(dragYRef.current, { dragging: isDraggingRef.current, withTransition: false });
+  });
+}, [applySheetTransform]);
+
+// No container #app-media-stage, inclua:
+// <div className="oblivion-video-shield" aria-hidden="true" />
+```
+
+--- .github/workflows/ios-build.yml (Swift em OblivionNativePlayer) ---
+```swift
+private var dragAnimator: UIViewPropertyAnimator?
+
+// Em handleAppDidBecomeActive(), antes de pwv.frame = frame:
+self.dragAnimator?.stopAnimation(true)
+self.dragAnimator = nil
+pwv.layer.removeAllAnimations()
+pwv.transform = .identity
+
+// Em updateVideoPresentation(active:rectDict:):
+let wasVideoMode = self.isVideoMode
+self.isVideoMode = active
+if active, let d = rectDict {
+    let x = (d["x"] as? Double) ?? Double((d["x"] as? Int) ?? 0)
+    let y = (d["y"] as? Double) ?? Double((d["y"] as? Int) ?? 0)
+    let w = (d["width"] as? Double) ?? Double((d["width"] as? Int) ?? 272)
+    let h = (d["height"] as? Double) ?? Double((d["height"] as? Int) ?? 153)
+    let radius = (d["radius"] as? Double) ?? Double((d["radius"] as? Int) ?? 23)
+    let localRect = CGRect(x: x, y: y, width: max(1, w), height: max(1, h))
+    let targetFrame = mainWebView.convert(localRect, to: capVC.view)
+    if wasVideoMode,
+       let prevFrame = self.lastVideoFrame,
+       abs(prevFrame.origin.x - targetFrame.origin.x) < 0.5,
+       abs(prevFrame.origin.y - targetFrame.origin.y) < 0.5,
+       abs(prevFrame.size.width - targetFrame.size.width) < 0.5,
+       abs(prevFrame.size.height - targetFrame.size.height) < 0.5,
+       abs(self.lastVideoRadius - CGFloat(radius)) < 0.5,
+       self.dragAnimator?.isRunning == true {
+        return
+    }
+    self.dragAnimator?.stopAnimation(true)
+    self.dragAnimator = nil
+    pwv.layer.removeAllAnimations()
+    pwv.transform = .identity
+    // ... aplica targetFrame, cornerRadius, alpha e bringSubviewToFront
+} else {
+    self.dragAnimator?.stopAnimation(true)
+    self.dragAnimator = nil
+    pwv.layer.removeAllAnimations()
+    pwv.transform = .identity
+    // ... esconde mantendo vivo
+}
+
+private func applyDragTransform(dy: CGFloat, scale: CGFloat, opacity: CGFloat, durationMs: Double) {
+    DispatchQueue.main.async {
+        guard let pwv = self.playerWebView,
+              let capVC = self.hostViewController,
+              let base = self.lastVideoFrame,
+              self.isVideoMode || opacity <= 0.01 else {
+            return
+        }
+        self.dragAnimator?.stopAnimation(true)
+        self.dragAnimator = nil
+        pwv.layer.removeAllAnimations()
+
+        let safeScale = max(0.05, scale)
+        let ox = capVC.view.bounds.midX
+        let oy = capVC.view.bounds.maxY
+        let newMidX = ox + (base.midX - ox) * safeScale
+        let newMidY = oy + (base.midY - oy) * safeScale + dy
+        let tx = newMidX - base.midX
+        let ty = newMidY - base.midY
+        let isRest = abs(dy) < 0.5 && abs(safeScale - 1.0) < 0.001 && opacity >= 0.99
+        let targetTransform = isRest
+            ? CGAffineTransform.identity
+            : CGAffineTransform(translationX: tx, y: ty).scaledBy(x: safeScale, y: safeScale)
+        let targetAlpha = max(0.0, min(1.0, opacity))
+        let allowInteraction = isRest
+
+        if durationMs > 0 {
+            let animator = UIViewPropertyAnimator(
+                duration: durationMs / 1000.0,
+                controlPoint1: CGPoint(x: 0.32, y: 0.72),
+                controlPoint2: CGPoint(x: 0.0, y: 1.0)
+            )
+            animator.addAnimations {
+                pwv.transform = targetTransform
+                pwv.alpha = targetAlpha
+            }
+            animator.addCompletion { _ in
+                pwv.isUserInteractionEnabled = allowInteraction
+            }
+            self.dragAnimator = animator
+            animator.startAnimation()
+        } else {
+            pwv.transform = targetTransform
+            pwv.alpha = targetAlpha
+            pwv.isUserInteractionEnabled = allowInteraction
+        }
+    }
+}
+
+// No switch cmd em userContentController:
+case "setDragTransform":
+    let dy = (dict["dy"] as? Double) ?? Double((dict["dy"] as? Int) ?? 0)
+    let scale = (dict["scale"] as? Double) ?? Double((dict["scale"] as? Int) ?? 1)
+    let opacity = (dict["opacity"] as? Double) ?? Double((dict["opacity"] as? Int) ?? 1)
+    let durationMs = (dict["durationMs"] as? Double) ?? Double((dict["durationMs"] as? Int) ?? 0)
+    applyDragTransform(dy: CGFloat(dy), scale: CGFloat(scale), opacity: CGFloat(opacity), durationMs: durationMs)
+```
+
+================================================================
+2. ABERTURA SEM PISCAR (APENAS ÍCONE, SEM NEON, SEM TEXTO)
+================================================================
+Tarefa de arte + implementação:
+- Crie uma versão simplificada e limpa em PNG (fundo transparente, traço nítido, centralizada, ~256x256px otimizada) da logo do aplicativo especificamente para a abertura (ex.: public/splash-logo.png, ou embutida em base64 na variável CSS --oblivion-icon-mask em index.html para aparecer no primeiro frame sem depender de rede e sem piscar).
+- Mostre APENAS o ícone centralizado — SEM neon, SEM brilho/halo colorido, SEM anel pulsante e SEM nome/texto do app.
+- Animação mais suave e levemente mais lenta: entrada de 1100ms cubic-bezier(0.22, 1, 0.36, 1) com delay de 120ms, permanência mínima de 1900ms, saída de 650ms cubic-bezier(0.22, 1, 0.36, 1) com leve scale(1.045), toque para pular após 550ms e fallback de segurança de 3400ms.
+- Sincronize modo (oled / dark / light) antes do primeiro frame via localStorage.getItem('oblivion_settings_v2'), respeitando prefers-reduced-motion.
+- Renderize #oblivion-splash FORA do #root.
+
+--- index.html ---
+```html
+<script>
+  (function () {
+    var root = document.documentElement;
+    var mode = 'amoled';
+    var accent = 'roxo';
+    var reduced = false;
+    try {
+      var raw = localStorage.getItem('oblivion_settings_v2');
+      if (raw) {
+        var s = JSON.parse(raw);
+        if (s && typeof s === 'object') {
+          if (s.mode === 'light' || s.mode === 'dark' || s.mode === 'amoled' || s.mode === 'oled') mode = s.mode;
+          if (typeof s.accentColorId === 'string') accent = s.accentColorId;
+          if (s.animationSpeed === 'reduced') reduced = true;
+        }
+      }
+    } catch (e) {}
+    try {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) reduced = true;
+    } catch (e) {}
+
+    var accentAlias = { violet: 'roxo', rose: 'rosa', cyan: 'azul', amber: 'dourado', emerald: 'verde' };
+    accent = accentAlias[accent] || accent;
+
+    var bg = '#000000', fg = '#ffffff';
+    if (mode === 'light') {
+      bg = '#f8fafc'; fg = '#0f172a';
+      root.classList.remove('dark');
+      root.setAttribute('data-theme', 'light');
+    } else if (mode === 'dark') {
+      bg = '#0f172a'; fg = '#f8fafc';
+      root.classList.add('dark');
+      root.setAttribute('data-theme', 'dark');
+    } else {
+      root.classList.add('dark');
+      root.setAttribute('data-theme', 'oled');
+    }
+
+    root.setAttribute('data-accent', accent);
+    root.style.backgroundColor = bg;
+    root.style.setProperty('--splash-bg', bg);
+    root.style.setProperty('--splash-fg', fg);
+    if (reduced) root.setAttribute('data-splash-reduced', '1');
+
+    var metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', bg);
+  })();
+</script>
+
+<style>
+  :root {
+    /* Substitua pelo base64 ou caminho da PNG simplificada criada para a abertura */
+    --oblivion-icon-mask: url("/splash-logo.png");
+  }
+
+  html, body { background-color: var(--splash-bg, #000000); }
+  html[data-theme="light"] body { background-color: #f8fafc; color: #0f172a; }
+  html[data-theme="dark"] body { background-color: #0f172a; color: #f8fafc; }
+
+  #oblivion-splash {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--splash-bg, #000000);
+    opacity: 1;
+    overflow: hidden;
+    pointer-events: auto;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    transform: translate3d(0, 0, 0);
+    transition: opacity 650ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  #oblivion-splash.is-leaving { opacity: 0; pointer-events: none; }
+
+  .oblivion-splash-icon-wrap {
+    position: relative;
+    width: 88px;
+    height: 88px;
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.9);
+    will-change: transform, opacity;
+    animation: oblivionIconIn 1100ms cubic-bezier(0.22, 1, 0.36, 1) 120ms forwards;
+    transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1), opacity 600ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  #oblivion-splash.is-leaving .oblivion-splash-icon-wrap {
+    transform: translate3d(0, 0, 0) scale(1.045);
+    opacity: 0;
+  }
+
+  .oblivion-splash-icon {
+    position: absolute;
+    inset: 0;
+    background-color: var(--splash-fg, #ffffff);
+    -webkit-mask-image: var(--oblivion-icon-mask);
+    mask-image: var(--oblivion-icon-mask);
+    -webkit-mask-size: contain;
+    mask-size: contain;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    mask-position: center;
+  }
+
+  @keyframes oblivionIconIn {
+    0% { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.9); }
+    100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+
+  html[data-splash-reduced="1"] .oblivion-splash-icon-wrap {
+    animation: none !important;
+    opacity: 1;
+    transform: none;
+    transition-duration: 220ms !important;
+  }
+  html[data-splash-reduced="1"] #oblivion-splash { transition-duration: 220ms !important; }
+</style>
+
+<!-- Dentro do <body>, antes de <div id="root"></div> -->
+<div id="oblivion-splash" role="status" aria-label="Abrindo Oblivion">
+  <div class="oblivion-splash-icon-wrap" aria-hidden="true">
+    <div class="oblivion-splash-icon"></div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var startTs = (window.performance && performance.now) ? performance.now() : Date.now();
+    var reduced = document.documentElement.getAttribute('data-splash-reduced') === '1';
+    var minMs = reduced ? 200 : 1900;
+    var dismissed = false;
+    var pendingTimer = null;
+    var safetyTimer = null;
+
+    function finishRemoval() {
+      var el = document.getElementById('oblivion-splash');
+      if (!el) return;
+      el.classList.add('is-leaving');
+      var removed = false;
+      function removeNode() {
+        if (removed) return;
+        removed = true;
+        if (el.parentNode) el.parentNode.removeChild(el);
+      }
+      el.addEventListener('transitionend', removeNode, { once: true });
+      window.setTimeout(removeNode, 740);
+    }
+
+    function dismissNow() {
+      if (dismissed) return;
+      dismissed = true;
+      if (pendingTimer) { window.clearTimeout(pendingTimer); pendingTimer = null; }
+      if (safetyTimer) { window.clearTimeout(safetyTimer); safetyTimer = null; }
+      finishRemoval();
+    }
+
+    window.__oblivionDismissSplash = function (immediate) {
+      if (dismissed) return;
+      var now = (window.performance && performance.now) ? performance.now() : Date.now();
+      var elapsed = now - startTs;
+      if (immediate || elapsed >= minMs) { dismissNow(); return; }
+      if (!pendingTimer) {
+        pendingTimer = window.setTimeout(dismissNow, Math.max(0, minMs - elapsed));
+      }
+    };
+
+    var splashEl = document.getElementById('oblivion-splash');
+    if (splashEl) {
+      splashEl.addEventListener('pointerdown', function () {
+        var now = (window.performance && performance.now) ? performance.now() : Date.now();
+        if (now - startTs >= 550) dismissNow();
+      }, { passive: true });
+    }
+
+    safetyTimer = window.setTimeout(dismissNow, 3400);
+  })();
+</script>
+```
+
+--- src/App.tsx ---
+```tsx
+useEffect(() => {
+  let raf1 = 0;
+  let raf2 = 0;
+  raf1 = window.requestAnimationFrame(() => {
+    raf2 = window.requestAnimationFrame(() => {
+      const dismiss = (window as unknown as { __oblivionDismissSplash?: (immediate?: boolean) => void }).__oblivionDismissSplash;
+      if (typeof dismiss === 'function') dismiss(false);
+    });
+  });
+  return () => {
+    if (raf1) window.cancelAnimationFrame(raf1);
+    if (raf2) window.cancelAnimationFrame(raf2);
+  };
+}, []);
+```
+
+================================================================
+3. TELA INICIAL SEM ATUALIZAÇÃO AUTOMÁTICA + VOLTAR AO TOPO
+================================================================
+- Ao tocar na aba "Início" quando já estiver na tela inicial, role suavemente para o topo (window.scrollTo({ top: 0, behavior: 'smooth' })) e mostre o cabeçalho sem atualizar as sugestões.
+- Não atualize as sugestões automaticamente ao abrir vídeos, trocar de aba ou quando o canal mais assistido mudar.
+- As sugestões só atualizam quando o usuário tocar manualmente no botão Atualizar existente no cabeçalho da tela inicial (ou na primeira vez em que não existir cache salvo).
+
+--- src/components/navigation/BottomNav.tsx ---
+```tsx
+import React from 'react';
+import { useAudio } from '../../context/AudioContext';
+import { Home, Search, Library, Settings } from 'lucide-react';
+
+type TabId = 'home' | 'search' | 'library' | 'settings';
+
+const NAV_ITEMS: { id: TabId; label: string; icon: typeof Home }[] = [
+  { id: 'home', label: 'Início', icon: Home },
+  { id: 'search', label: 'Pesquisar', icon: Search },
+  { id: 'library', label: 'Biblioteca', icon: Library },
+  { id: 'settings', label: 'Ajustes', icon: Settings },
+];
+
+export const BottomNav: React.FC = () => {
+  const { activeTab, setActiveTab, setIsProfileScreenOpen } = useAudio();
+
+  const handleNavClick = (id: TabId) => {
+    setIsProfileScreenOpen(false);
+    if (id === 'home' && activeTab === 'home') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.dispatchEvent(new CustomEvent('oblivion-home-scroll-top'));
+    } else {
+      setActiveTab(id);
+    }
+  };
+
+  const activeIndex = Math.max(
+    0,
+    NAV_ITEMS.findIndex((i) => i.id === activeTab)
+  );
+
+  return (
+    <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-0 right-0 z-[45] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] flex items-center justify-center pointer-events-none select-none">
+      <nav
+        aria-label="Navegação principal"
+        className="pointer-events-auto liquid-glass rounded-full p-1.5 relative grid grid-cols-4 items-center w-full max-w-[360px]"
+      >
+        <div
+          aria-hidden="true"
+          className="liquid-glass-pill absolute top-1.5 bottom-1.5 left-1.5 rounded-full pointer-events-none"
+          style={{
+            width: 'calc((100% - 12px) / 4)',
+            transform: `translateX(${activeIndex * 100}%)`,
+          }}
+        />
+
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleNavClick(item.id)}
+              className={`relative z-10 h-12 rounded-full flex flex-col items-center justify-center gap-0.5 transition-colors duration-200 ${
+                active
+                  ? 'text-neutral-950 dark:text-white font-semibold'
+                  : 'text-neutral-600/90 dark:text-neutral-300/80 font-medium'
+              }`}
+            >
+              <Icon className="w-[18px] h-[18px]" strokeWidth={active ? 2.4 : 1.9} />
+              <span className="text-[10px] leading-none whitespace-nowrap">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+    </div>
+  );
+};
+```
+
+--- src/components/home/HomeScreen.tsx ---
+```tsx
+// Carregamento inicial: só busca se não houver cache salvo
+if (!hasCache) {
+  setIsLoading(true);
+  loadRecommendations(false);
+  fetchRecommendedLatest(false);
+} else {
+  setIsLoading(false);
+}
+
+// Atualização somente pelo botão Atualizar; voltar ao topo apenas exibe o cabeçalho
+useEffect(() => {
+  const onRefresh = () => {
+    setHeaderVisible(true);
+    setIsRefreshingManual(true);
+    loadRecommendations(true);
+    fetchRecommendedLatest(true);
+  };
+  const onScrollTop = () => {
+    setHeaderVisible(true);
+  };
+  window.addEventListener('oblivion-refresh-home', onRefresh);
+  window.addEventListener('oblivion-home-scroll-top', onScrollTop);
+  return () => {
+    window.removeEventListener('oblivion-refresh-home', onRefresh);
+    window.removeEventListener('oblivion-home-scroll-top', onScrollTop);
+  };
+}, [loadRecommendations, fetchRecommendedLatest]);
+```
+
+--- src/context/AudioContext.tsx ---
+```tsx
+useEffect(() => {
+  if (currentTopChannel && !recommendedLatestRef.current) {
+    fetchRecommendedLatest(false);
+  }
+}, [currentTopChannel, themeSettings.contentTopic, fetchRecommendedLatest]);
+```
+
+================================================================
+4. VIDRO TRANSLÚCIDO NEUTRO NA BARRA, MINIPLAYER E BOTÕES DO APP
+================================================================
+- Remova qualquer tom azulado ou cor fixa de destaque da barra de navegação flutuante e dos botões.
+- Aproxime o miniplayer da barra inferior: bottom-[calc(max(1rem,env(safe-area-inset-bottom,0px))+4.25rem)] e max-w-[360px], usando o mesmo efeito .liquid-glass no container.
+- Aplique .liquid-glass-btn e .liquid-glass-btn-active nos botões visíveis do app (HomeScreen, FullPlayerModal, MiniPlayer, LibraryScreen, SearchScreen e SettingsScreen), mantendo os seletores de cor de tema com suas próprias cores.
+- Não adicione nenhum texto ou descrição no app sobre esse efeito.
+
+--- src/index.css ---
+```css
+.liquid-glass {
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 12px 34px rgba(0, 0, 0, 0.12),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0.5px rgba(0, 0, 0, 0.05);
+}
+
+.dark .liquid-glass {
+  background: rgba(28, 28, 28, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 16px 40px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0.5px rgba(0, 0, 0, 0.35);
+}
+
+.liquid-glass-pill {
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.1),
+    inset 0 1px 0.5px rgba(255, 255, 255, 1);
+  transition: transform 320ms cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+
+.dark .liquid-glass-pill {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.25);
+}
+
+.liquid-glass-btn {
+  background: rgba(255, 255, 255, 0.58);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0.5px rgba(0, 0, 0, 0.05);
+  color: #171717;
+}
+
+.dark .liquid-glass-btn {
+  background: rgba(28, 28, 28, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0.5px rgba(0, 0, 0, 0.32);
+  color: #ffffff;
+}
+
+.liquid-glass-btn-active {
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.12),
+    inset 0 1px 0.5px rgba(255, 255, 255, 1),
+    inset 0 -1px 0.5px rgba(0, 0, 0, 0.06);
+  color: #0a0a0a;
+}
+
+.dark .liquid-glass-btn-active {
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0.5px rgba(0, 0, 0, 0.28);
+  color: #ffffff;
+}
+```
+
+--- src/components/player/MiniPlayer.tsx (posição e controles) ---
+```tsx
+className="fixed bottom-[calc(max(1rem,env(safe-area-inset-bottom,0px))+4.25rem)] left-4 right-4 max-w-[360px] mx-auto z-[46] cursor-pointer group animate-fade-in select-none"
+>
+  <div className="liquid-glass relative overflow-hidden rounded-[28px] px-2 py-1.5 transition-transform duration-200 active:scale-[0.99]">
+    <div className="flex items-center justify-between gap-2.5 min-h-[44px]">
+      <div className={`relative h-[38px] aspect-video rounded-[20px] overflow-hidden shrink-0 shadow-sm border ${isLight ? 'border-black/10' : 'border-white/15'}`}>
+        <img src={currentTrack.thumbnail} alt={currentTrack.title} draggable={false} className="w-full h-full object-cover" />
+      </div>
+
+      <div className="flex-1 min-w-0">
+        <p className={`text-[13px] font-semibold leading-tight truncate ${isLight ? 'text-neutral-950' : 'text-white'}`}>
+          {currentTrack.title}
+        </p>
+        <p className={`text-[11px] leading-tight truncate flex items-center gap-1 mt-0.5 ${isLight ? 'text-neutral-600' : 'text-neutral-300'}`}>
+          <span className="truncate">{currentTrack.artist}</span>
+          <span className="shrink-0">·</span>
+          <span className="text-[10px] font-medium shrink-0">{isPlaying ? 'Tocando' : 'Pausado'}</span>
+        </p>
+      </div>
+
+      <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+        <button onClick={togglePlayPause} className="liquid-glass-btn-active w-[40px] h-[40px] rounded-full flex items-center justify-center transition-transform active:scale-90">
+          {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
+        </button>
+        <button onClick={nextTrack} className="liquid-glass-btn w-[38px] h-[38px] rounded-full flex items-center justify-center transition-transform active:scale-90">
+          <SkipForward className="w-4 h-4" />
+        </button>
+        <button onClick={() => setIsFullPlayerOpen(true)} className="liquid-glass-btn w-[34px] h-[34px] rounded-full items-center justify-center transition-transform active:scale-90 hidden sm:flex">
+          <ChevronUp className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+```
+
+--- Padrão aplicado nos demais botões do app ---
+- HomeScreen.tsx: botão Atualizar (`liquid-glass-btn rounded-full`), filtros Todos/Para você/Dos seus canais/Ao vivo (`liquid-glass-btn-active` / `liquid-glass-btn rounded-full`), botão Ouvir/Tocando (`liquid-glass-btn-active rounded-full`).
+- FullPlayerModal.tsx: cabeçalho Voltar e Opções (`liquid-glass-btn rounded-full`), container Áudio/Vídeo (`liquid-glass rounded-full`) com aba ativa (`liquid-glass-btn-active`), Ativar som (`liquid-glass-btn rounded-full`), Favoritar (`liquid-glass-btn-active text-pink-500` / `liquid-glass-btn`), -10s/+10s/Anterior/Próxima (`liquid-glass-btn rounded-full`), Play/Pause (`liquid-glass-btn-active w-16 h-16 rounded-full`), toggle ^/v (`liquid-glass-btn rounded-full`), linhas do menu Opções (`liquid-glass-btn rounded-2xl`), botões de velocidade (`liquid-glass-btn-active` / `liquid-glass-btn rounded-full`).
+- LibraryScreen.tsx: Nova Playlist (`liquid-glass-btn-active rounded-full`), container de abas (`liquid-glass rounded-full`) com aba ativa (`liquid-glass-btn-active`), Ouvir Todas/Tocar Playlist/Play da playlist (`liquid-glass-btn-active rounded-full`), Aleatório/Editar/Excluir (`liquid-glass-btn rounded-full`).
+- SearchScreen.tsx: Microfone e Filtros (`liquid-glass-btn` / `liquid-glass-btn-active rounded-full`), Buscar (`liquid-glass-btn-active rounded-full`), chips de sugestões (`liquid-glass-btn rounded-full`).
+- SettingsScreen.tsx: Entrar com Google e Salvar (`liquid-glass-btn-active rounded-full`), Cancelar e Limpar (`liquid-glass-btn rounded-full`), seletores de modo/animação/qualidade de áudio (`liquid-glass-btn-active` / `liquid-glass-btn`). Os 6 botões de cor de destaque mantêm suas próprias cores.

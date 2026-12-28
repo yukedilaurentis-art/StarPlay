@@ -1,0 +1,6 @@
+{
+  "name": "StarPlay",
+  "description": "Plataforma de streaming de áudio e vídeo dedicada exclusivamente à comunidade de Star Stable Online (SSO).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

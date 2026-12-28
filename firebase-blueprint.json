@@ -1,0 +1,131 @@
+{
+  "entities": {
+    "User": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "uid": { "type": "string" },
+          "email": { "type": "string" },
+          "displayName": { "type": "string", "maxLength": 100 },
+          "username": { "type": "string", "maxLength": 30, "pattern": "^([a-z0-9_]{3,30})?$" },
+          "photoURL": { "type": "string" },
+          "bio": { "type": "string", "maxLength": 250 },
+          "bannerURL": { "type": "string" },
+          "bannerPosition": { "type": "object" },
+          "avatarPosition": { "type": "object" },
+          "isBannerGif": { "type": "boolean" },
+          "isAvatarGif": { "type": "boolean" },
+          "createdAt": { "type": "number" }
+        },
+        "required": ["uid", "email"]
+      },
+      "security": {
+        "read": "request.auth != null",
+        "write": "request.auth != null && request.auth.uid == uid"
+      }
+    },
+    "Username": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "uid": { "type": "string" },
+          "username": { "type": "string" }
+        },
+        "required": ["uid", "username"]
+      },
+      "security": {
+        "read": "true",
+        "write": "request.auth != null && (resource == null || resource.data.uid == request.auth.uid)"
+      }
+    },
+    "Playlist": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "uid": { "type": "string" },
+          "title": { "type": "string", "maxLength": 100 },
+          "name": { "type": "string", "maxLength": 100 },
+          "description": { "type": "string", "maxLength": 240 },
+          "coverGradient": { "type": "string", "maxLength": 120 },
+          "coverImage": { "type": "string", "maxLength": 360000 },
+          "tracks": { "type": "array" },
+          "createdAt": { "type": "number" },
+          "updatedAt": { "type": "number" }
+        },
+        "required": ["id", "uid"]
+      },
+      "security": {
+        "read": "request.auth != null && resource.data.uid == request.auth.uid",
+        "write": "request.auth != null && (resource == null ? request.resource.data.uid == request.auth.uid : resource.data.uid == request.auth.uid)"
+      }
+    },
+    "UserPrefs": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "followedChannels": { "type": "array" },
+          "updatedAt": { "type": "number" }
+        }
+      },
+      "security": {
+        "read": "request.auth != null && request.auth.uid == uid",
+        "write": "request.auth != null && request.auth.uid == uid"
+      }
+    },
+    "UserFavorite": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "uid": { "type": "string" },
+          "trackId": { "type": "string" },
+          "title": { "type": "string" },
+          "artist": { "type": "string" },
+          "thumbnail": { "type": "string" },
+          "duration": { "type": "number" },
+          "durationFormatted": { "type": "string" },
+          "category": { "type": "string" },
+          "addedAt": { "type": "number" }
+        },
+        "required": ["id", "uid", "trackId"]
+      },
+      "security": {
+        "read": "request.auth != null && resource.data.uid == request.auth.uid",
+        "write": "request.auth != null && (resource == null ? request.resource.data.uid == request.auth.uid : resource.data.uid == request.auth.uid)"
+      }
+    },
+    "UserHistory": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "uid": { "type": "string" },
+          "trackId": { "type": "string" },
+          "title": { "type": "string" },
+          "artist": { "type": "string" },
+          "thumbnail": { "type": "string" },
+          "duration": { "type": "number" },
+          "durationFormatted": { "type": "string" },
+          "category": { "type": "string" },
+          "addedAt": { "type": "number" }
+        },
+        "required": ["id", "uid", "trackId"]
+      },
+      "security": {
+        "read": "request.auth != null && resource.data.uid == request.auth.uid",
+        "write": "request.auth != null && (resource == null ? request.resource.data.uid == request.auth.uid : resource.data.uid == request.auth.uid)"
+      }
+    }
+  },
+  "firestore": {
+    "paths": {
+      "/users/{uid}": { "entity": "User" },
+      "/users/{uid}/settings/{settingId}": { "entity": "UserPrefs" },
+      "/usernames/{username}": { "entity": "Username" },
+      "/playlists/{playlistId}": { "entity": "Playlist" },
+      "/userFavorites/{favId}": { "entity": "UserFavorite" },
+      "/userHistory/{historyId}": { "entity": "UserHistory" }
+    }
+  }
+}
