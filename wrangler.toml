@@ -1,0 +1,5 @@
+# Cloudflare Pages: build "npm run build", output "dist".
+# functions/api/* substitui o server.ts (Express) no Pages.
+name = "starplay"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-12-28"
