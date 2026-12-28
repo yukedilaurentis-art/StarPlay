@@ -1,0 +1,63 @@
+name: Deploy StarPlay to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+      - name: Install dependencies
+        run: npm ci
+      - name: Build with Vite base for GitHub Pages
+        run: npm run build -- --base=/StarPlay/
+      - name: Copy root static files into dist
+        run: |
+          cp -f manifest.json dist/manifest.json || true
+          if [ -d assets ]; then mkdir -p dist/assets && cp -r assets/. dist/assets/; fi
+          if [ -d src/assets ]; then mkdir -p dist/src && cp -r src/assets dist/src/assets; fi
+          python3 - <<'PY'
+          import pathlib
+          for p in pathlib.Path('dist').rglob('*'):
+              if p.is_file() and p.suffix in ('.js', '.json', '.html', '.css'):
+                  t = p.read_text(errors='ignore')
+                  t = t.replace('/src/assets/', '/StarPlay/src/assets/')
+                  t = t.replace('"/assets/', '"/StarPlay/assets/')
+                  t = t.replace("'/assets/", "'/StarPlay/assets/")
+                  t = t.replace('"/manifest.json"', '"/StarPlay/manifest.json"')
+                  p.write_text(t)
+          PY
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
