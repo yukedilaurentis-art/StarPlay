@@ -17,6 +17,7 @@ import {
   Check,
   X,
   ImagePlus,
+  Settings,
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { DEFAULT_IMAGE_POSITION } from '../services/firebase';
@@ -28,6 +29,7 @@ type ProfileTab = 'playlists' | 'history' | 'about';
 interface ProfileViewProps {
   onBack: () => void;
   onEdit: () => void;
+  onOpenAccountSettings: () => void;
 }
 
 function getImageStyle(pos?: ImagePosition): React.CSSProperties {
@@ -39,7 +41,11 @@ function getImageStyle(pos?: ImagePosition): React.CSSProperties {
   };
 }
 
-export const ProfileView: React.FC<ProfileViewProps> = ({ onBack, onEdit }) => {
+export const ProfileView: React.FC<ProfileViewProps> = ({
+  onBack,
+  onEdit,
+  onOpenAccountSettings,
+}) => {
   const {
     firebaseUser,
     userProfile,
@@ -168,11 +174,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ onBack, onEdit }) => {
 
             <button
               type="button"
-              onClick={onEdit}
-              aria-label="Editar perfil"
+              onClick={onOpenAccountSettings}
+              aria-label="Configurações da conta"
               className="liquid-glass-btn w-10 h-10 rounded-full flex items-center justify-center shrink-0"
             >
-              <Pencil className="w-4 h-4" />
+              <Settings className="w-5 h-5" />
             </button>
           </div>
 

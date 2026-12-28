@@ -46,6 +46,7 @@ export interface Playlist {
 
 export type AppTheme = 'amoled_black' | 'amoled' | 'light';
 export type AccentColor = 'roxo' | 'rosa' | 'azul' | 'dourado' | 'verde' | 'vermelho';
+export type AnimationSpeed = 'normal' | 'fast' | 'off';
 
 export interface AccentConfig {
   id: AccentColor;
@@ -64,6 +65,8 @@ export interface UserSettings {
   strictFilter: boolean;
   theme: AppTheme;
   accentColor: AccentColor;
+  animationSpeed?: AnimationSpeed;
+  contentTopic?: string;
 }
 
 export interface ImagePosition {

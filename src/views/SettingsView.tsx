@@ -19,6 +19,9 @@ import { FixedScreenHeader } from '../components/navigation/FixedScreenHeader';
 import { SmartThumbnail } from '../components/common/SmartThumbnail';
 import { ProfileView } from './ProfileView';
 import { EditProfileView } from './EditProfileView';
+import { AccountSettingsView } from './AccountSettingsView';
+import { AuthModal } from '../components/modals/AuthModal';
+import { Loader2 } from 'lucide-react';
 
 const ACCENT_OPTIONS: { id: AccentColor; name: string; hex: string }[] = [
   { id: 'roxo', name: 'Roxo', hex: '#9333ea' },
@@ -29,7 +32,7 @@ const ACCENT_OPTIONS: { id: AccentColor; name: string; hex: string }[] = [
   { id: 'vermelho', name: 'Vermelho', hex: '#dc2626' },
 ];
 
-type ProfileScreen = 'none' | 'view' | 'edit';
+type ProfileScreen = 'none' | 'view' | 'edit' | 'account';
 
 interface SettingsViewProps {
   active?: boolean;
@@ -43,6 +46,8 @@ export const SettingsView: React.FC<SettingsViewProps> = React.memo(({ active = 
     firebaseUser,
     userProfile,
     loginGoogle,
+    googleRedirectError,
+    clearGoogleRedirectError,
     history,
     playTrack,
     isProfileScreenOpen,
@@ -50,8 +55,12 @@ export const SettingsView: React.FC<SettingsViewProps> = React.memo(({ active = 
   } = usePlayer();
 
   const [profileScreen, setProfileScreen] = useState<ProfileScreen>('none');
+  const [editReturnTo, setEditReturnTo] = useState<'view' | 'account'>('view');
   const [showHistoryModal, setShowHistoryModal] = useState<boolean>(false);
   const [showPreferencesModal, setShowPreferencesModal] = useState<boolean>(false);
+  const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
+  const [googleLoading, setGoogleLoading] = useState<boolean>(false);
+  const [googleError, setGoogleError] = useState<string | null>(null);
 
   // Close profile screen if user taps a nav tab (BottomNav sets isProfileScreenOpen(false))
   useEffect(() => {
@@ -65,11 +74,43 @@ export const SettingsView: React.FC<SettingsViewProps> = React.memo(({ active = 
     setIsProfileScreenOpen(next !== 'none');
   };
 
+  const handleGoogleLogin = async () => {
+    setGoogleError(null);
+    clearGoogleRedirectError();
+    setGoogleLoading(true);
+    try {
+      await loginGoogle();
+    } catch (err) {
+      setGoogleError(err instanceof Error ? err.message : 'Não foi possível entrar com o Google.');
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const activeGoogleError = googleError || googleRedirectError;
+
   if (profileScreen === 'view' && firebaseUser) {
     return (
       <ProfileView
         onBack={() => openProfile('none')}
-        onEdit={() => openProfile('edit')}
+        onEdit={() => {
+          setEditReturnTo('view');
+          openProfile('edit');
+        }}
+        onOpenAccountSettings={() => openProfile('account')}
+      />
+    );
+  }
+
+  if (profileScreen === 'account' && firebaseUser) {
+    return (
+      <AccountSettingsView
+        onBack={() => openProfile('view')}
+        onOpenPersonalData={() => {
+          setEditReturnTo('account');
+          openProfile('edit');
+        }}
+        onLoggedOut={() => openProfile('none')}
       />
     );
   }
@@ -77,10 +118,8 @@ export const SettingsView: React.FC<SettingsViewProps> = React.memo(({ active = 
   if (profileScreen === 'edit' && firebaseUser) {
     return (
       <EditProfileView
-        onCancel={() => {
-          openProfile(firebaseUser ? 'view' : 'none');
-        }}
-        onSaved={() => openProfile('view')}
+        onCancel={() => openProfile(editReturnTo)}
+        onSaved={() => openProfile(editReturnTo)}
       />
     );
   }
@@ -99,74 +138,104 @@ export const SettingsView: React.FC<SettingsViewProps> = React.memo(({ active = 
       <FixedScreenHeader title="Ajustes" isLight={isLight} active={active} />
 
       <div className="space-y-4">
-        {/* Compact Account Card */}
+        {/* Account Card */}
         <div
           onClick={() => {
             if (firebaseUser) {
               openProfile('view');
             }
           }}
-          className={`flex items-center justify-between gap-3 p-4 rounded-3xl bg-zinc-950/90 light:bg-white border border-white/10 light:border-black/10 shadow-lg transition-all ${
+          className={`p-4 rounded-3xl bg-zinc-950/90 light:bg-white border border-white/10 light:border-black/10 shadow-lg transition-all space-y-3 ${
             firebaseUser ? 'cursor-pointer hover:border-white/25' : ''
           }`}
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-full bg-zinc-900 light:bg-zinc-200 border border-white/15 light:border-black/10 flex items-center justify-center shrink-0 overflow-hidden">
-              {firebaseUser && photoURL ? (
-                <img
-                  src={photoURL}
-                  alt={primaryLabel}
-                  className="w-full h-full object-cover"
-                  style={{
-                    objectPosition: `${avatarPos.x}% ${avatarPos.y}%`,
-                    transform: `scale(${avatarPos.zoom})`,
-                    transformOrigin: `${avatarPos.x}% ${avatarPos.y}%`,
-                  }}
-                />
-              ) : (
-                <UserIcon className="w-5 h-5" style={{ color: 'var(--accent)' }} />
-              )}
-            </div>
-            <div className="flex flex-col min-w-0">
-              <span className="text-sm font-semibold tracking-tight truncate">
-                {primaryLabel}
-              </span>
-              {firebaseUser && displayName && username && (
-                <span className="text-[11px] text-zinc-400 light:text-zinc-500 truncate">
-                  @{username}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-full bg-zinc-900 light:bg-zinc-200 border border-white/15 light:border-black/10 flex items-center justify-center shrink-0 overflow-hidden">
+                {firebaseUser && photoURL ? (
+                  <img
+                    src={photoURL}
+                    alt={primaryLabel}
+                    className="w-full h-full object-cover"
+                    style={{
+                      objectPosition: `${avatarPos.x}% ${avatarPos.y}%`,
+                      transform: `scale(${avatarPos.zoom})`,
+                      transformOrigin: `${avatarPos.x}% ${avatarPos.y}%`,
+                    }}
+                  />
+                ) : (
+                  <UserIcon className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+                )}
+              </div>
+              <div className="flex flex-col min-w-0">
+                <span className="text-sm font-semibold tracking-tight truncate">
+                  {primaryLabel}
                 </span>
-              )}
+                {firebaseUser && displayName && username && (
+                  <span className="text-[11px] text-zinc-400 light:text-zinc-500 truncate">
+                    @{username}
+                  </span>
+                )}
+              </div>
             </div>
+
+            {firebaseUser && <ChevronRight className="w-5 h-5 text-zinc-500 shrink-0" />}
           </div>
 
-          {firebaseUser ? (
-            <ChevronRight className="w-5 h-5 text-zinc-500 shrink-0" />
-          ) : (
-            <button
-              type="button"
-              onClick={loginGoogle}
-              className="liquid-glass-btn-active px-4 py-2 text-xs font-semibold rounded-full shrink-0 flex items-center gap-2"
-            >
-              <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                />
-              </svg>
-              <span>Entrar com Google</span>
-            </button>
+          {!firebaseUser && (
+            <>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGoogleError(null);
+                    clearGoogleRedirectError();
+                    setShowAuthModal(true);
+                  }}
+                  className="py-2.5 px-3 rounded-full text-xs font-bold text-white flex items-center justify-center transition-transform active:scale-[0.98]"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                >
+                  Entrar
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleGoogleLogin}
+                  disabled={googleLoading}
+                  className="liquid-glass-btn-active py-2.5 px-3 text-xs font-semibold rounded-full flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  {googleLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                      />
+                    </svg>
+                  )}
+                  <span className="truncate">Entrar com Google</span>
+                </button>
+              </div>
+
+              {activeGoogleError && (
+                <div className="px-3.5 py-2.5 rounded-2xl bg-red-950/40 border border-red-900/50 text-xs font-semibold text-red-400 whitespace-normal break-words leading-relaxed">
+                  {activeGoogleError}
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -386,6 +455,12 @@ export const SettingsView: React.FC<SettingsViewProps> = React.memo(({ active = 
           </div>
         </div>
       )}
+      {/* AUTH MODAL (Login / Criar conta) */}
+      <AuthModal
+        isOpen={showAuthModal}
+        initialMode="login"
+        onClose={() => setShowAuthModal(false)}
+      />
     </div>
   );
 });

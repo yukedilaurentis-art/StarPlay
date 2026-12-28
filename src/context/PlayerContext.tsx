@@ -15,6 +15,16 @@ import { getAccentConfig, normalizeAccentId } from '../utils/accent';
 import {
   auth,
   signInWithGoogle,
+  checkGoogleRedirectResult,
+  signInWithUsername,
+  signUpWithUsername,
+  claimInitialUsernameForGoogle,
+  createPasswordForCurrentUser,
+  changePasswordForCurrentUser,
+  linkGoogleToCurrentUser,
+  hasPasswordProvider,
+  hasGoogleProvider,
+  waitForPendingAuthSetup,
   logOutUser,
   getUserProfile,
   saveUserProfile,
@@ -26,7 +36,9 @@ import {
   removeFavoriteFromFirestore,
   fetchUserHistory,
   saveHistoryToFirestore,
-  fetchFollowedChannelsRemote,
+  clearUserHistoryInFirestore,
+  fetchUserPrefsRemote,
+  saveUserPrefsRemote,
   saveFollowedChannelsRemote,
   UserProfile,
 } from '../services/firebase';
@@ -60,6 +72,11 @@ interface PlayerContextType {
   firebaseUser: FirebaseUser | null;
   userProfile: UserProfile | null;
   authLoading: boolean;
+  hasPassword: boolean;
+  hasGoogle: boolean;
+  needsUsernameSetup: boolean;
+  googleRedirectError: string | null;
+  clearGoogleRedirectError: () => void;
 
   // Navigation & overlays
   activeTab: AppTab;
@@ -127,6 +144,13 @@ interface PlayerContextType {
   updateSettings: (partial: Partial<UserSettings>) => void;
   updateProfile: (partial: Partial<UserProfile>) => Promise<void>;
   loginGoogle: () => Promise<void>;
+  loginWithUsername: (username: string, password: string) => Promise<void>;
+  registerWithUsername: (displayName: string, username: string, password: string) => Promise<void>;
+  completeGoogleUsername: (displayName: string, username: string) => Promise<void>;
+  createPassword: (newPassword: string) => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  linkGoogle: () => Promise<void>;
+  refreshAuthProviders: () => void;
   logout: () => Promise<void>;
   setCurrentTime: (time: number) => void;
   setDuration: (dur: number) => void;
@@ -148,6 +172,8 @@ const DEFAULT_SETTINGS: UserSettings = {
   strictFilter: true,
   theme: 'amoled',
   accentColor: 'roxo',
+  animationSpeed: 'normal',
+  contentTopic: '',
 };
 
 function normalizeThemeMode(raw?: unknown): AppTheme {
@@ -251,6 +277,35 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [providerRefreshTick, setProviderRefreshTick] = useState<number>(0);
+  const [googleRedirectError, setGoogleRedirectError] = useState<string | null>(null);
+  const prefsHydratedForUidRef = useRef<string | null>(null);
+  const prefsSaveTimerRef = useRef<number | null>(null);
+
+  const hasPassword = useMemo(() => {
+    void providerRefreshTick;
+    return hasPasswordProvider(auth.currentUser || firebaseUser);
+  }, [firebaseUser, providerRefreshTick]);
+
+  const hasGoogle = useMemo(() => {
+    void providerRefreshTick;
+    return hasGoogleProvider(auth.currentUser || firebaseUser);
+  }, [firebaseUser, providerRefreshTick]);
+
+  const needsUsernameSetup = Boolean(
+    firebaseUser && !authLoading && userProfile && (!userProfile.username || !userProfile.username.trim())
+  );
+
+  const refreshAuthProviders = useCallback(() => {
+    setProviderRefreshTick((t) => t + 1);
+    if (auth.currentUser) {
+      setFirebaseUser(auth.currentUser);
+    }
+  }, []);
+
+  const clearGoogleRedirectError = useCallback(() => {
+    setGoogleRedirectError(null);
+  }, []);
 
   const activeScope = firebaseUser?.uid || 'guest';
 
@@ -300,10 +355,31 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const currentAccent = useMemo(() => getAccentConfig(settings.accentColor), [settings.accentColor]);
 
-  // Listen to Firebase Auth state
+  // Check Google redirect result once on startup (for GitHub Pages / mobile fallback)
   useEffect(() => {
+    let active = true;
+    checkGoogleRedirectResult().then(({ error }) => {
+      if (active && error) {
+        setGoogleRedirectError(error);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Listen to Firebase Auth state (awaits pending signup transaction to avoid race condition)
+  useEffect(() => {
+    let cancelled = false;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        await waitForPendingAuthSetup();
+      }
+      if (cancelled) return;
+
       setFirebaseUser(user);
+      setProviderRefreshTick((t) => t + 1);
+
       if (user) {
         setFavorites(readScopedList<Track>(FAVORITES_KEY, user.uid));
         setHistory(readScopedList<Track>(HISTORY_KEY, user.uid));
@@ -315,45 +391,81 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           if (!profile) {
             profile = {
               uid: user.uid,
-              email: user.email || '',
-              displayName: '',
+              displayName: (user.displayName || '').slice(0, 100),
               username: '',
               photoURL: '',
               bio: '',
               bannerURL: '',
               createdAt: Date.now(),
             };
-            await saveUserProfile(user.uid, profile);
+            profile = await saveUserProfile(user.uid, profile);
           }
+          if (cancelled) return;
           setUserProfile(profile);
 
-          const [cloudFavs, cloudHistory, cloudPlaylists, cloudFollowed] = await Promise.all([
-            fetchUserFavorites(user.uid),
-            fetchUserHistory(user.uid),
-            fetchUserPlaylists(user.uid),
-            fetchFollowedChannelsRemote(user.uid),
+          const [cloudFavs, cloudHistory, cloudPlaylists, cloudPrefs] = await Promise.all([
+            fetchUserFavorites(user.uid).catch(() => []),
+            fetchUserHistory(user.uid).catch(() => []),
+            fetchUserPlaylists(user.uid).catch(() => []),
+            fetchUserPrefsRemote(user.uid),
           ]);
+          if (cancelled) return;
 
           setFavorites(cloudFavs);
           setHistory(cloudHistory);
           setPlaylists(cloudPlaylists.map(normalizePlaylist));
-          if (cloudFollowed.length > 0) {
-            setFollowedChannels(cloudFollowed);
+          if (cloudPrefs) {
+            if (Array.isArray(cloudPrefs.followedChannels)) {
+              setFollowedChannels(cloudPrefs.followedChannels);
+            }
+            setSettings((prev) => ({
+              ...prev,
+              theme: cloudPrefs.theme ? normalizeThemeMode(cloudPrefs.theme) : prev.theme,
+              accentColor: cloudPrefs.accentColor
+                ? normalizeAccentId(cloudPrefs.accentColor)
+                : prev.accentColor,
+              animationSpeed:
+                cloudPrefs.animationSpeed === 'fast' || cloudPrefs.animationSpeed === 'off'
+                  ? cloudPrefs.animationSpeed
+                  : cloudPrefs.animationSpeed === 'normal'
+                  ? 'normal'
+                  : prev.animationSpeed,
+              defaultMode: cloudPrefs.defaultMode ?? prev.defaultMode,
+              autoPlayNext:
+                typeof cloudPrefs.autoPlayNext === 'boolean'
+                  ? cloudPrefs.autoPlayNext
+                  : prev.autoPlayNext,
+              strictFilter:
+                typeof cloudPrefs.strictFilter === 'boolean'
+                  ? cloudPrefs.strictFilter
+                  : prev.strictFilter,
+              contentTopic:
+                typeof cloudPrefs.contentTopic === 'string'
+                  ? cloudPrefs.contentTopic
+                  : prev.contentTopic,
+            }));
           }
+          prefsHydratedForUidRef.current = user.uid;
         } catch (err) {
           console.error('Erro ao sincronizar perfil do Firebase:', err);
         }
       } else {
+        prefsHydratedForUidRef.current = null;
         setUserProfile(null);
         setFavorites(readScopedList<Track>(FAVORITES_KEY, 'guest'));
         setHistory(readScopedList<Track>(HISTORY_KEY, 'guest'));
         setPlaylists(readScopedList<any>(PLAYLISTS_KEY, 'guest').map(normalizePlaylist));
         setRecentSearches(readScopedList<string>(RECENT_SEARCHES_KEY, 'guest'));
       }
-      setAuthLoading(false);
+      if (!cancelled) {
+        setAuthLoading(false);
+      }
     });
 
-    return () => unsubscribe();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
   // Sync settings and theme on DOM
@@ -371,6 +483,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     root.setAttribute('data-theme', dataTheme);
     root.setAttribute('data-accent', accent);
+    const animSpeed = settings.animationSpeed || 'normal';
+    if (animSpeed === 'normal') {
+      root.removeAttribute('data-anim-speed');
+    } else {
+      root.setAttribute('data-anim-speed', animSpeed);
+    }
     root.style.backgroundColor = bgHex;
     body.style.backgroundColor = bgHex;
 
@@ -392,6 +510,30 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (metaTheme) metaTheme.setAttribute('content', bgHex);
     const metaScheme = document.querySelector('meta[name="color-scheme"]');
     if (metaScheme) metaScheme.setAttribute('content', mode === 'light' ? 'light' : 'dark');
+
+    // Debounced remote sync of user preferences bound to uid
+    const uid = firebaseUserRef.current?.uid;
+    if (uid && prefsHydratedForUidRef.current === uid) {
+      if (prefsSaveTimerRef.current) window.clearTimeout(prefsSaveTimerRef.current);
+      prefsSaveTimerRef.current = window.setTimeout(() => {
+        saveUserPrefsRemote(uid, {
+          theme: settings.theme,
+          accentColor: settings.accentColor,
+          animationSpeed: settings.animationSpeed || 'normal',
+          defaultMode: settings.defaultMode,
+          autoPlayNext: settings.autoPlayNext,
+          strictFilter: settings.strictFilter,
+          contentTopic: settings.contentTopic || '',
+        }).catch(() => {});
+      }, 600);
+    }
+
+    return () => {
+      if (prefsSaveTimerRef.current) {
+        window.clearTimeout(prefsSaveTimerRef.current);
+        prefsSaveTimerRef.current = null;
+      }
+    };
   }, [settings]);
 
   // Scoped localStorage backups
@@ -466,16 +608,53 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [sleepTimerOption]);
 
   const loginGoogle = async () => {
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      console.error('Falha no login com Google:', err);
-    }
+    setGoogleRedirectError(null);
+    await signInWithGoogle();
+    refreshAuthProviders();
+  };
+
+  const loginWithUsername = async (username: string, password: string) => {
+    await signInWithUsername(username, password);
+    refreshAuthProviders();
+  };
+
+  const registerWithUsername = async (displayName: string, username: string, password: string) => {
+    const { user, profile } = await signUpWithUsername(displayName, username, password);
+    setFirebaseUser(user);
+    setUserProfile(profile);
+    prefsHydratedForUidRef.current = user.uid;
+    refreshAuthProviders();
+  };
+
+  const completeGoogleUsername = async (displayName: string, username: string) => {
+    const uid = auth.currentUser?.uid || firebaseUser?.uid;
+    if (!uid) throw new Error('Usuário não autenticado.');
+    const saved = await claimInitialUsernameForGoogle(uid, displayName, username);
+    setUserProfile(saved);
+    refreshAuthProviders();
+  };
+
+  const createPassword = async (newPassword: string) => {
+    const username = userProfile?.username || '';
+    await createPasswordForCurrentUser(newPassword, username);
+    refreshAuthProviders();
+  };
+
+  const changePassword = async (currentPassword: string, newPassword: string) => {
+    await changePasswordForCurrentUser(currentPassword, newPassword);
+    refreshAuthProviders();
+  };
+
+  const linkGoogle = async () => {
+    await linkGoogleToCurrentUser();
+    refreshAuthProviders();
   };
 
   const logout = async () => {
     try {
+      setIsProfileScreenOpen(false);
       await logOutUser();
+      setProviderRefreshTick((t) => t + 1);
     } catch {}
   };
 
@@ -485,7 +664,6 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     const base: UserProfile = userProfile || {
       uid: firebaseUser.uid,
-      email: firebaseUser.email || '',
       displayName: '',
       username: '',
       photoURL: '',
@@ -494,9 +672,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       createdAt: Date.now(),
     };
     const previousUsername = base.username;
-    const updated: UserProfile = { ...base, ...partial, uid: firebaseUser.uid };
-    await saveUserProfile(firebaseUser.uid, updated, previousUsername);
-    setUserProfile(updated);
+    const saved = await saveUserProfile(firebaseUser.uid, { ...base, ...partial, uid: firebaseUser.uid }, previousUsername);
+    setUserProfile(saved);
   };
 
   // Search history helpers
@@ -807,7 +984,13 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   };
 
-  const clearHistory = () => setHistory([]);
+  const clearHistory = () => {
+    setHistory([]);
+    const uid = firebaseUserRef.current?.uid;
+    if (uid) {
+      clearUserHistoryInFirestore(uid).catch(() => {});
+    }
+  };
 
   // Rich Playlist CRUD
   const createPlaylist = useCallback(
@@ -989,6 +1172,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         firebaseUser,
         userProfile,
         authLoading,
+        hasPassword,
+        hasGoogle,
+        needsUsernameSetup,
+        googleRedirectError,
+        clearGoogleRedirectError,
 
         activeTab,
         setActiveTab,
@@ -1041,6 +1229,13 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         updateSettings,
         updateProfile,
         loginGoogle,
+        loginWithUsername,
+        registerWithUsername,
+        completeGoogleUsername,
+        createPassword,
+        changePassword,
+        linkGoogle,
+        refreshAuthProviders,
         logout,
         setCurrentTime,
         setDuration,

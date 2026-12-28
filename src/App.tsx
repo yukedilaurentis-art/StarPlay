@@ -5,6 +5,7 @@ import { MiniPlayer } from './components/MiniPlayer';
 import { FullscreenPlayer } from './components/FullscreenPlayer';
 import { BottomNav } from './components/BottomNav';
 import { ChannelModal } from './components/modals/ChannelModal';
+import { UsernameSetupModal } from './components/modals/UsernameSetupModal';
 import { HomeView } from './views/HomeView';
 import { SearchView } from './views/SearchView';
 import { LibraryView } from './views/LibraryView';
@@ -145,6 +146,9 @@ function MainApp() {
         isOpen={Boolean(selectedChannelName)}
         onClose={closeChannelModal}
       />
+
+      {/* First-time Google @username Modal (Global) */}
+      <UsernameSetupModal />
 
       {/* Floating Mini Player */}
       <MiniPlayer />

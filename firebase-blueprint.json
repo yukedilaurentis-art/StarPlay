@@ -1,131 +1,144 @@
 {
   "entities": {
     "User": {
-      "schema": {
-        "type": "object",
-        "properties": {
-          "uid": { "type": "string" },
-          "email": { "type": "string" },
-          "displayName": { "type": "string", "maxLength": 100 },
-          "username": { "type": "string", "maxLength": 30, "pattern": "^([a-z0-9_]{3,30})?$" },
-          "photoURL": { "type": "string" },
-          "bio": { "type": "string", "maxLength": 250 },
-          "bannerURL": { "type": "string" },
-          "bannerPosition": { "type": "object" },
-          "avatarPosition": { "type": "object" },
-          "isBannerGif": { "type": "boolean" },
-          "isAvatarGif": { "type": "boolean" },
-          "createdAt": { "type": "number" }
-        },
-        "required": ["uid", "email"]
+      "title": "User",
+      "description": "Private user profile document keyed by Firebase Auth UID (no real email exposed to other users).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 24, "pattern": "^([a-z0-9_]{3,24})?$" },
+        "photoURL": { "type": "string", "maxLength": 900000 },
+        "bio": { "type": "string", "maxLength": 250 },
+        "bannerURL": { "type": "string", "maxLength": 900000 },
+        "bannerPosition": { "type": "object" },
+        "avatarPosition": { "type": "object" },
+        "isBannerGif": { "type": "boolean" },
+        "isAvatarGif": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "security": {
-        "read": "request.auth != null",
-        "write": "request.auth != null && request.auth.uid == uid"
-      }
+      "required": ["uid", "displayName", "username", "photoURL", "bio", "bannerURL", "createdAt", "updatedAt"]
     },
     "Username": {
-      "schema": {
-        "type": "object",
-        "properties": {
-          "uid": { "type": "string" },
-          "username": { "type": "string" }
-        },
-        "required": ["uid", "username"]
+      "title": "Username",
+      "description": "Global unique @username reservation document storing only an optional synthetic authEmail alias for username/password login.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_]{3,24}$" },
+        "authEmail": { "type": "string", "pattern": "^(|u_[a-f0-9]{16,32}@users\\.starplay\\.app)$" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
-      "security": {
-        "read": "true",
-        "write": "request.auth != null && (resource == null || resource.data.uid == request.auth.uid)"
+      "required": ["uid", "username", "authEmail", "createdAt"]
+    },
+    "UserPrefs": {
+      "title": "UserPrefs",
+      "description": "User preferences, theme, accent color, animation speed, content topic, and followed channels.",
+      "type": "object",
+      "properties": {
+        "followedChannels": { "type": "array" },
+        "theme": {
+          "type": "string",
+          "enum": ["amoled_black", "amoled", "light", "oled", "dark", "amoled-pure"]
+        },
+        "accentColor": {
+          "type": "string",
+          "enum": ["roxo", "rosa", "azul", "dourado", "verde", "vermelho", "violet", "rose", "cyan", "amber", "emerald"]
+        },
+        "animationSpeed": {
+          "type": "string",
+          "enum": ["normal", "fast", "off"]
+        },
+        "defaultMode": {
+          "type": "string",
+          "enum": ["audio", "video"]
+        },
+        "autoPlayNext": { "type": "boolean" },
+        "strictFilter": { "type": "boolean" },
+        "contentTopic": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
       }
     },
     "Playlist": {
-      "schema": {
-        "type": "object",
-        "properties": {
-          "id": { "type": "string" },
-          "uid": { "type": "string" },
-          "title": { "type": "string", "maxLength": 100 },
-          "name": { "type": "string", "maxLength": 100 },
-          "description": { "type": "string", "maxLength": 240 },
-          "coverGradient": { "type": "string", "maxLength": 120 },
-          "coverImage": { "type": "string", "maxLength": 360000 },
-          "tracks": { "type": "array" },
-          "createdAt": { "type": "number" },
-          "updatedAt": { "type": "number" }
-        },
-        "required": ["id", "uid"]
+      "title": "Playlist",
+      "description": "User-owned video/audio playlist.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 100 },
+        "name": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 240 },
+        "coverGradient": { "type": "string", "maxLength": 120 },
+        "coverImage": { "type": "string", "maxLength": 360000 },
+        "tracks": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "security": {
-        "read": "request.auth != null && resource.data.uid == request.auth.uid",
-        "write": "request.auth != null && (resource == null ? request.resource.data.uid == request.auth.uid : resource.data.uid == request.auth.uid)"
-      }
-    },
-    "UserPrefs": {
-      "schema": {
-        "type": "object",
-        "properties": {
-          "followedChannels": { "type": "array" },
-          "updatedAt": { "type": "number" }
-        }
-      },
-      "security": {
-        "read": "request.auth != null && request.auth.uid == uid",
-        "write": "request.auth != null && request.auth.uid == uid"
-      }
+      "required": ["id", "uid", "title", "createdAt", "updatedAt"]
     },
     "UserFavorite": {
-      "schema": {
-        "type": "object",
-        "properties": {
-          "id": { "type": "string" },
-          "uid": { "type": "string" },
-          "trackId": { "type": "string" },
-          "title": { "type": "string" },
-          "artist": { "type": "string" },
-          "thumbnail": { "type": "string" },
-          "duration": { "type": "number" },
-          "durationFormatted": { "type": "string" },
-          "category": { "type": "string" },
-          "addedAt": { "type": "number" }
-        },
-        "required": ["id", "uid", "trackId"]
+      "title": "UserFavorite",
+      "description": "User favorite track record keyed by {uid}_{trackId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "trackId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 240 },
+        "artist": { "type": "string", "maxLength": 140 },
+        "thumbnail": { "type": "string", "maxLength": 1000 },
+        "duration": { "type": "number" },
+        "durationFormatted": { "type": "string", "maxLength": 20 },
+        "category": { "type": "string", "maxLength": 60 },
+        "addedAt": { "type": "string", "format": "date-time" }
       },
-      "security": {
-        "read": "request.auth != null && resource.data.uid == request.auth.uid",
-        "write": "request.auth != null && (resource == null ? request.resource.data.uid == request.auth.uid : resource.data.uid == request.auth.uid)"
-      }
+      "required": ["id", "uid", "trackId", "addedAt"]
     },
     "UserHistory": {
-      "schema": {
-        "type": "object",
-        "properties": {
-          "id": { "type": "string" },
-          "uid": { "type": "string" },
-          "trackId": { "type": "string" },
-          "title": { "type": "string" },
-          "artist": { "type": "string" },
-          "thumbnail": { "type": "string" },
-          "duration": { "type": "number" },
-          "durationFormatted": { "type": "string" },
-          "category": { "type": "string" },
-          "addedAt": { "type": "number" }
-        },
-        "required": ["id", "uid", "trackId"]
+      "title": "UserHistory",
+      "description": "User playback history record keyed by {uid}_{trackId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "trackId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 240 },
+        "artist": { "type": "string", "maxLength": 140 },
+        "thumbnail": { "type": "string", "maxLength": 1000 },
+        "duration": { "type": "number" },
+        "durationFormatted": { "type": "string", "maxLength": 20 },
+        "category": { "type": "string", "maxLength": 60 },
+        "addedAt": { "type": "string", "format": "date-time" }
       },
-      "security": {
-        "read": "request.auth != null && resource.data.uid == request.auth.uid",
-        "write": "request.auth != null && (resource == null ? request.resource.data.uid == request.auth.uid : resource.data.uid == request.auth.uid)"
-      }
+      "required": ["id", "uid", "trackId", "addedAt"]
     }
   },
   "firestore": {
-    "paths": {
-      "/users/{uid}": { "entity": "User" },
-      "/users/{uid}/settings/{settingId}": { "entity": "UserPrefs" },
-      "/usernames/{username}": { "entity": "Username" },
-      "/playlists/{playlistId}": { "entity": "Playlist" },
-      "/userFavorites/{favId}": { "entity": "UserFavorite" },
-      "/userHistory/{historyId}": { "entity": "UserHistory" }
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Owner-only user profile document."
+    },
+    "/users/{uid}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserPrefs" },
+      "description": "Owner-only user preferences and followed channels."
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/Username" },
+      "description": "Global unique @username registry (get allowed for login/availability, list forbidden)."
+    },
+    "/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "User-owned playlists filtered by uid."
+    },
+    "/userFavorites/{favId}": {
+      "schema": { "$ref": "#/entities/UserFavorite" },
+      "description": "User-owned favorites filtered by uid."
+    },
+    "/userHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/UserHistory" },
+      "description": "User-owned playback history filtered by uid."
     }
   }
 }

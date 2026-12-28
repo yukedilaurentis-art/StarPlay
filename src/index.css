@@ -159,6 +159,22 @@
   }
 }
 
+/* Optional animation speed preference (default "normal" leaves all animations unchanged) */
+[data-anim-speed="fast"] *,
+[data-anim-speed="fast"] *::before,
+[data-anim-speed="fast"] *::after {
+  animation-duration: 0.12s !important;
+  transition-duration: 0.12s !important;
+}
+
+[data-anim-speed="off"] *,
+[data-anim-speed="off"] *::before,
+[data-anim-speed="off"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
 /* AMOLED Pro: 3 blurs volumétricos diagonais + grão fotográfico sutil */
 .amoled-ambient-layer {
   position: fixed;

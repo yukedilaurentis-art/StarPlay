@@ -154,7 +154,7 @@ export const EditProfileView: React.FC<EditProfileViewProps> = ({ onCancel, onSa
       setUsernameStatus('idle');
       return;
     }
-    if (clean.length < 3 || clean.length > 30) {
+    if (clean.length < 3 || clean.length > 24) {
       setUsernameStatus('invalid');
       return;
     }
@@ -178,9 +178,9 @@ export const EditProfileView: React.FC<EditProfileViewProps> = ({ onCancel, onSa
 
     setErrorMsg(null);
     const cleanUsername = normalizeUsername(username);
-    if (cleanUsername.length > 0 && (cleanUsername.length < 3 || cleanUsername.length > 30)) {
+    if (cleanUsername.length > 0 && (cleanUsername.length < 3 || cleanUsername.length > 24)) {
       setUsernameStatus('invalid');
-      setErrorMsg('Usuário: 3 a 30 caracteres');
+      setErrorMsg('Usuário: 3 a 24 caracteres (letras minúsculas, números e _).');
       return;
     }
 
@@ -558,7 +558,7 @@ export const EditProfileView: React.FC<EditProfileViewProps> = ({ onCancel, onSa
                   <span className="text-[11px] font-semibold text-red-400">Indisponível</span>
                 )}
                 {usernameStatus === 'invalid' && (
-                  <span className="text-[11px] font-semibold text-red-400">3–30 caracteres</span>
+                  <span className="text-[11px] font-semibold text-red-400">3–24 caracteres</span>
                 )}
               </div>
               <div className="relative">
@@ -573,7 +573,7 @@ export const EditProfileView: React.FC<EditProfileViewProps> = ({ onCancel, onSa
                     setUsernameStatus('idle');
                   }}
                   onBlur={handleUsernameBlur}
-                  maxLength={30}
+                  maxLength={24}
                   autoCapitalize="none"
                   autoCorrect="off"
                   className="w-full pl-8 pr-3.5 py-2.5 rounded-xl bg-black/75 light:bg-zinc-100 border border-white/15 light:border-black/10 text-sm font-mono text-white light:text-zinc-900 focus:outline-none focus:border-[var(--accent)]"
