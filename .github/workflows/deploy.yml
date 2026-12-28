@@ -30,20 +30,21 @@ jobs:
         run: npm install --legacy-peer-deps
       - name: Build with Vite base for GitHub Pages
         run: npm run build -- --base=/StarPlay/
-      - name: Copy root static files into dist
+      - name: Fix absolute paths for GitHub Pages subpath
         run: |
-          cp -f manifest.json dist/manifest.json || true
-          if [ -d assets ]; then mkdir -p dist/assets && cp -r assets/. dist/assets/; fi
           if [ -d src/assets ]; then mkdir -p dist/src && cp -r src/assets dist/src/assets; fi
           python3 - <<'PY'
           import pathlib
+          root_files = [p.name for p in pathlib.Path('dist').iterdir() if p.is_file()]
           for p in pathlib.Path('dist').rglob('*'):
               if p.is_file() and p.suffix in ('.js', '.json', '.html', '.css'):
                   t = p.read_text(errors='ignore')
                   t = t.replace('/src/assets/', '/StarPlay/src/assets/')
                   t = t.replace('"/assets/', '"/StarPlay/assets/')
                   t = t.replace("'/assets/", "'/StarPlay/assets/")
-                  t = t.replace('"/manifest.json"', '"/StarPlay/manifest.json"')
+                  for name in root_files:
+                      t = t.replace('"/' + name, '"/StarPlay/' + name)
+                      t = t.replace("'/" + name, "'/StarPlay/" + name)
                   p.write_text(t)
           PY
       - name: Upload artifact
